@@ -4,3 +4,5 @@ python-decouple
 pandas
 snaptrade-python-sdk>=13.0.36,<14
 numpy
+psycopg[binary]>=3.2
+dj-database-url>=2.2
