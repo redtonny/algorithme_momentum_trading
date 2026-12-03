@@ -277,51 +277,46 @@ class MassiveApiClient:
         for days_offset in [1, 2, 3, -1, -2, -3, 4, 5, 6, 7, -4, -5, -6, -7]:
             if not missing_tickers:
                 break
-            
-            # Try 12-month fallback
-            fallback_12m_date = twelve_months_ago + timedelta(days=days_offset)
-            try:
-                self._rate_limit()
-                fallback_12m_date= self.client.get.grouped_daily_aggs(
-                    date = fallback_12m_date, adjusted= True
-                )
-                
-                for agg in fallback_12m_date:
-                    if hasattr(agg, "ticker") and agg.ticker in missing_tickers:
-                        if not momentum_data[agg.ticker]["price_12m"]:
-                            momentum_data[agg.ticker]["price_12m"]= float(agg.close)
-                            logger.debug(
-                                f"Found 12m price for {agg.ticker} on {fallback_12m_date}"
-                            )
-            except:
-                pass
-            
-            # Try 1-month fallback
-            fallback_1m_date = one_month_ago + timedelta(days=days_offset)
-            try:
-                self._rate_limit()
-                fallback_1m_date= self.client.get.grouped_daily_aggs(
-                date = fallback_1m_date, adjusted= True
-                )
-                            
-                for agg in fallback_1m_date:
-                    if hasattr(agg, "ticker") and agg.ticker in missing_tickers:
-                        if not momentum_data[agg.ticker]["price_1m"]:
-                            momentum_data[agg.ticker]["price_1m"]= float(agg.close)
-                            logger.debug(
-                            f"Found 1m price for {agg.ticker} on {fallback_1m_date}"
-                            )
-            except:
-                pass
+
+            for price_key, base_date in (
+                ("price_12m", twelve_months_ago),
+                ("price_1m", one_month_ago),
+            ):
+                tickers_needing_price = {
+                    t for t in missing_tickers if not momentum_data[t][price_key]
+                }
+                if not tickers_needing_price:
+                    continue
+
+                fallback_date = base_date + timedelta(days=days_offset)
+                try:
+                    self._rate_limit()
+                    grouped_bars = self.client.get_grouped_daily_aggs(
+                        date=fallback_date, adjusted=True
+                    )
+                except (MaxRetryError, BadResponse) as error:
+                    logger.warning(
+                        f"Grouped daily data unavailable for {fallback_date}: {error}"
+                    )
+                    continue
+
+                for agg in grouped_bars:
+                    ticker = getattr(agg, "ticker", None)
+                    if ticker in tickers_needing_price:
+                        momentum_data[ticker][price_key] = float(agg.close)
+                        logger.debug(
+                            f"Found {price_key} for {ticker} on {fallback_date}"
+                        )
+
             # Update missing tickers list
             missing_tickers = [
                 t
                 for t in missing_tickers
                 if not momentum_data[t]["price_12m"] or not momentum_data[t]["price_1m"]
             ]
-            
-            return momentum_data
-    
+
+        return momentum_data
+
     def fetch_multiple_stocks(
         self,
         tickers: List[str],
@@ -353,7 +348,7 @@ class MassiveApiClient:
         # Process tickers in batches
         for i in range(0, total_tickers, batch_size):
             batch_tickers = tickers[i : i + batch_size]
-            batch_num= (i // batch_size)
+            batch_num= (i // batch_size) + 1
             total_batches= (total_tickers + batch_size - 1) // batch_size
             
             logger.info(f"Processing batch {batch_num}/{total_batches} ({len(batch_tickers)} stocks)")
@@ -372,7 +367,7 @@ class MassiveApiClient:
                     results[ticker] = []
                     
             # daley between batches to avoid rate limits
-            if i + batch_size < total_batches:
+            if i + batch_size < total_tickers:
                 logger.info(f"Waiting {delay_between_batches} seconds before next batch...")
                 time.sleep(delay_between_batches)
         

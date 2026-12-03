@@ -10,6 +10,11 @@ class Stock(models.Model):
     creataed_at= models.DateTimeField(auto_now_add=True)
     update_at=models.DateTimeField(auto_now=True)
 
+    class Meta:
+        ordering = ["ticker"]
+
+    def __str__(self):
+        return self.ticker
 
 
 class PriceData(models.Model):
@@ -25,6 +30,17 @@ class PriceData(models.Model):
     ajusted_close= models.DecimalField(max_digits=12, decimal_places=4, null=True, blank=True)
     created_at= models.DateTimeField(auto_now_add=True)
 
+    class Meta:
+        ordering = ["stock", "-date"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["stock", "date"], name="unique_price_per_stock_and_day"
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.stock} {self.date} : {self.close}"
+
 class MomentumScore(models.Model):
     stock=models.ForeignKey(
             Stock, on_delete=models.CASCADE, related_name="momentum_score"
@@ -33,11 +49,23 @@ class MomentumScore(models.Model):
     momentum_score= models.DecimalField(max_digits=10, decimal_places=6)
     rank= models.IntegerField(null=True, blank=True)
     quintile= models.IntegerField(null=True, blank=True)
-    is_top_quintile= models.BooleanField(default=True)
+    is_top_quintile= models.BooleanField(default=False)
     period_start= models.DateField()
     period_end= models.DateField()
     created_at= models.DateTimeField(auto_now_add=True)
-    
+
+    class Meta:
+        ordering = ["-calculation_date", "rank"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["stock", "calculation_date"],
+                name="unique_score_per_stock_and_date",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.stock} {self.calculation_date} : {self.momentum_score}"
+
     @classmethod
     def calculate_quintiles_for_date(cls, calculation_date= None):
         if calculation_date is None:
@@ -49,21 +77,19 @@ class MomentumScore(models.Model):
             return
         
         total_stocks= scores.count()
-        quintile_size= total_stocks // 5
-        
+
         for i, score in enumerate(scores):
             score.rank= i +1
-            quintile= min(5, (i // quintile_size) + 1) if quintile_size > 0 else 1
-            score.quintile= quintile
+            score.quintile= min(5, (i * 5 // total_stocks) + 1)
             score.is_top_quintile= score.quintile == 1
             score.save(update_fields=["rank", "quintile", "is_top_quintile"])
             
             
 class TradingSignal(models.Model):
     SIGNAL_TYPES=[
-        ("BUY", "buy"),
-        ("SELL", "sell"),
-        ("HOLD", "hold"),
+        ("BUY", "Achat"),
+        ("SELL", "Vente"),
+        ("HOLD", "Conserver"),
     ]
     stock=models.ForeignKey(
                 Stock, on_delete=models.CASCADE, related_name="trading_signals"
@@ -95,6 +121,9 @@ class TradingSignal(models.Model):
             models.Index(fields=["is_executed"]),
         ]
 
+    def __str__(self):
+        return f"{self.signal_type} {self.stock} ({self.signal_date})"
+
 class RebalanceEvent(models.Model):
     date= models.DateField(db_index=True)
     total_stocks_analyzed= models.IntegerField()
@@ -106,13 +135,16 @@ class RebalanceEvent(models.Model):
     execution_status= models.CharField(
         max_length=20,
         choices=[
-            ("PENDING", "Pending"),
-            ("IN_PROGESS", "In Progress"),
-            ("COMPLETED", "Completed"),
-            ("FAILED", "Failed"),
+            ("PENDING", "En attente"),
+            ("IN_PROGRESS", "En cours"),
+            ("COMPLETED", "Terminé"),
+            ("FAILED", "Échoué"),
         ],
         default="PENDING",
     )
     error_message= models.TextField(blank=True)
     created_at= models.DateTimeField(auto_now_add=True)
     completed_at= models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return f"Rééquilibrage {self.date} ({self.execution_status})"

@@ -2,6 +2,8 @@ from datetime import date
 
 from django.contrib import messages
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.views.decorators.http import require_POST
 
 from portfolio.models import Portfolio
 from portfolio.models import PerformanceMetric, Position, Trade
@@ -9,6 +11,73 @@ from trading.forms import PortfolioForm
 from trading.models import MomentumScore, RebalanceEvent, Stock, TradingSignal
 from trading.services.strategy_engine import MomentumTradingStrategy
 from trading.services.momentum_calculator import MomentumCalculator
+from trading.services.snaptrade_client import get_trading_executor
+
+
+def _held_stock_ids():
+	"""Titres détenus dans au moins un portefeuille actif."""
+	return set(
+		Position.objects.filter(portfolio__is_active=True, quantity__gt=0).values_list(
+			"stock_id", flat=True
+		)
+	)
+
+
+QUINTILE_ZONES = {1: "Zone d’achat", 5: "Zone de vente"}
+
+
+def _momentum_ladder(scores):
+	"""Échelle de momentum : une barre par titre, classés du plus fort au plus faible.
+
+	La ligne zéro est placée proportionnellement à l'étendue des scores
+	positifs et négatifs, pour que les barres restent comparables entre elles.
+	"""
+	scores = list(scores)
+	if not scores:
+		return None
+	values = [score.momentum_score for score in scores]
+	max_up = max((v for v in values if v > 0), default=0)
+	max_down = max((-v for v in values if v < 0), default=0)
+	span = (max_up + max_down) or 1
+	held = _held_stock_ids()
+
+	bars = []
+	for index, score in enumerate(scores):
+		value = score.momentum_score
+		reference = max_up if value >= 0 else max_down
+		bars.append(
+			{
+				"index": index,
+				"ticker": score.stock.ticker,
+				"name": score.stock.name,
+				"score": value,
+				"rank": score.rank or index + 1,
+				"quintile": score.quintile or 3,
+				"positive": value >= 0,
+				"height": max(1.5, round(float(abs(value) / reference * 100), 1)) if reference else 1.5,
+				"held": score.stock_id in held,
+			}
+		)
+
+	segments = []
+	for bar in bars:
+		if segments and segments[-1]["quintile"] == bar["quintile"]:
+			segments[-1]["count"] += 1
+		else:
+			segments.append(
+				{
+					"quintile": bar["quintile"],
+					"count": 1,
+					"label": QUINTILE_ZONES.get(bar["quintile"], f"Quintile {bar['quintile']}"),
+				}
+			)
+	return {
+		"bars": bars,
+		"segments": segments,
+		"count": len(bars),
+		"up_share": round(float(max_up / span * 100), 2),
+		"has_negative": max_down > 0,
+	}
 
 
 def dashboard(request):
@@ -22,13 +91,34 @@ def dashboard(request):
 			.order_by("rank", "-momentum_score")[:5]
 		)
 
+	ladder_scores = (
+		MomentumScore.objects.filter(calculation_date=latest_date)
+		.select_related("stock")
+		.order_by("-momentum_score", "stock__ticker")
+		if latest_date
+		else []
+	)
+	ladder = _momentum_ladder(ladder_scores)
+	portfolios = list(Portfolio.objects.filter(is_active=True))
+	for portfolio in portfolios:
+		total = portfolio.total_value or 0
+		portfolio.invested_share = (
+			round((total - portfolio.current_cash) / total * 100, 1) if total else 0
+		)
+
 	context = {
 		"active_stock_count": Stock.objects.filter(is_active=True).count(),
-		"portfolio_count": Portfolio.objects.filter(is_active=True).count(),
+		"portfolio_count": len(portfolios),
+		"portfolios": portfolios,
 		"latest_score_date": latest_date,
 		"top_scores": top_scores,
-		"latest_signals": TradingSignal.objects.select_related("stock")[:6],
-		"latest_rebalance": RebalanceEvent.objects.order_by("-date").first(),
+		"ladder": ladder,
+		"leader": ladder["bars"][0] if ladder else None,
+		"laggard": ladder["bars"][-1] if ladder else None,
+		"buy_zone": [bar for bar in ladder["bars"] if bar["quintile"] == 1] if ladder else [],
+		"sell_zone": [bar for bar in ladder["bars"] if bar["quintile"] == 5] if ladder else [],
+		"latest_signals": TradingSignal.objects.select_related("stock", "portfolio")[:8],
+		"latest_rebalance": RebalanceEvent.objects.order_by("-created_at").first(),
 	}
 	return render(request, "trading/dashboard.html", context)
 
@@ -52,11 +142,23 @@ def momentum_scores(request):
 		)
 	top_scores = scores.order_by("-momentum_score", "stock__ticker")[:10]
 	bottom_scores = scores.order_by("momentum_score", "stock__ticker")[:10]
+	held = _held_stock_ids()
+	ranked = list(scores.order_by("-momentum_score", "stock__ticker"))
+	for score in ranked:
+		score.is_held = score.stock_id in held
+	available_dates = (
+		MomentumScore.objects.order_by("-calculation_date")
+		.values_list("calculation_date", flat=True)
+		.distinct()[:30]
+	)
 	return render(
 		request,
 		"trading/momentum_scores.html",
 		{
 			"scores": scores,
+			"ranked": ranked,
+			"ladder": _momentum_ladder(ranked),
+			"available_dates": available_dates,
 			"top_scores": top_scores,
 			"bottom_scores": bottom_scores,
 			"selected_date": selected_date,
@@ -123,18 +225,43 @@ def trading_signals(request):
 						buys, sells = MomentumTradingStrategy.generate_signals_from_scores(
 							portfolio, calculation_date
 						)
-					except Exception:
+					except Exception as error:
 						messages.error(
 							request,
-							"Le calcul a échoué. Vérifie la configuration Massive et les tickers.",
+							f"Le calcul a échoué : {error}",
 						)
 					else:
-						messages.success(
-							request,
-							f"Calcul terminé : {len(scores)} score(s), "
-							f"{len(buys)} achat(s), {len(sells)} vente(s). "
-							"Aucun ordre n’a été envoyé.",
-						)
+						executed = 0
+						order_errors = []
+						executor = get_trading_executor()
+						for signal in [*sells, *buys]:
+							if signal.is_executed:
+								continue
+							try:
+								executor.execute_signal(signal)
+								executed += 1
+							except (ValueError, RuntimeError) as error:
+								order_errors.append(str(error))
+
+						if executed:
+							messages.success(
+								request,
+								f"Calcul terminé : {len(scores)} score(s), "
+								f"{executed} ordre(s) transmis au courtier "
+								f"({len(buys)} achat(s), {len(sells)} vente(s) proposés).",
+							)
+						if order_errors:
+							messages.error(
+								request,
+								"Certains ordres n’ont pas pu être confirmés : "
+								+ " ; ".join(order_errors),
+							)
+						if not executed and not order_errors:
+							messages.info(
+								request,
+								f"Calcul terminé : {len(scores)} score(s). "
+								"Aucun ordre à transmettre pour ce portefeuille.",
+							)
 						return redirect(f"{request.path}?portfolio={portfolio.pk}")
 
 	signals = TradingSignal.objects.select_related(
@@ -166,8 +293,14 @@ def portfolio_list(request):
 
 def portfolio_detail(request, portfolio_id):
 	portfolio = get_object_or_404(Portfolio, pk=portfolio_id)
-	positions = Position.objects.filter(portfolio=portfolio).select_related("stock")
-	trades = Trade.objects.filter(portfolio=portfolio).select_related("stock")[:8]
+	positions = list(
+		Position.objects.filter(portfolio=portfolio, quantity__gt=0).select_related("stock")
+	)
+	total = portfolio.total_value or 0
+	for position in positions:
+		position.weight = round(position.current_value / total * 100, 1) if total else 0
+	cash_weight = round(portfolio.current_cash / total * 100, 1) if total else 0
+	trades = list(Trade.objects.filter(portfolio=portfolio).select_related("stock")[:12])
 	latest_performance = PerformanceMetric.objects.filter(portfolio=portfolio).first()
 	return render(
 		request,
@@ -177,6 +310,11 @@ def portfolio_detail(request, portfolio_id):
 			"positions": positions,
 			"trades": trades,
 			"latest_performance": latest_performance,
+			"cash_weight": cash_weight,
+			"invested_value": (portfolio.total_value or 0) - (portfolio.current_cash or 0),
+			"open_orders": sum(
+				1 for trade in trades if trade.status in {"PENDING", "SUBMITTED", "PARTIALLY_FILLED"}
+			),
 		},
 	)
 
@@ -201,5 +339,52 @@ def delete_portfolio(request, portfolio_id):
 	)
 
 
+@require_POST
+def connect_broker(request, portfolio_id):
+	"""Ouvre le portail SnapTrade pour relier un compte Alpaca (paper) au portefeuille."""
+	portfolio = get_object_or_404(Portfolio, pk=portfolio_id)
+	redirect_url = request.build_absolute_uri(
+		f"{reverse('trading:snaptrade_success')}?portfolio={portfolio.pk}"
+	)
+	try:
+		portal_url = get_trading_executor().get_connection_url(portfolio, redirect_url)
+	except Exception as error:
+		messages.error(request, f"Connexion SnapTrade impossible : {error}")
+		return redirect("trading:portfolio_detail", portfolio_id=portfolio.pk)
+	return redirect(portal_url)
+
+
 def snaptrade_success(request):
-	return render(request, "trading/snaptrade_success.html")
+	"""Retour du portail SnapTrade : on rattache le compte puis on synchronise."""
+	portfolio = Portfolio.objects.filter(pk=request.GET.get("portfolio")).first()
+	if portfolio is not None:
+		executor = get_trading_executor()
+		try:
+			executor.link_account(portfolio)
+			executor.sync_portfolio_positions(portfolio)
+		except Exception as error:
+			messages.error(request, f"Le compte n’a pas pu être rattaché : {error}")
+		else:
+			messages.success(request, "Compte courtier connecté et synchronisé.")
+	return render(
+		request, "trading/snaptrade_success.html", {"portfolio": portfolio}
+	)
+
+
+@require_POST
+def sync_portfolio(request, portfolio_id):
+	"""Met à jour les ordres ouverts, les positions et les liquidités depuis le courtier."""
+	portfolio = get_object_or_404(Portfolio, pk=portfolio_id)
+	executor = get_trading_executor()
+	try:
+		updated_trades = executor.refresh_open_trades(portfolio)
+		positions = executor.sync_portfolio_positions(portfolio)
+	except Exception as error:
+		messages.error(request, f"Synchronisation impossible : {error}")
+	else:
+		messages.success(
+			request,
+			f"Synchronisé : {len(positions)} position(s), "
+			f"{updated_trades} ordre(s) mis à jour.",
+		)
+	return redirect("trading:portfolio_detail", portfolio_id=portfolio.pk)

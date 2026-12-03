@@ -2,4 +2,5 @@ Django
 massive
 python-decouple
 pandas
-snaptrade-python-sdk
+snaptrade-python-sdk>=13.0.36,<14
+numpy

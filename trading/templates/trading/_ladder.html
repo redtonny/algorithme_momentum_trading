@@ -1,0 +1,24 @@
+{% load desk l10n %}
+<div class="ladder-wrap">
+	<div class="ladder{% if compact %} compact{% endif %}" style="--cols: {{ ladder.count|unlocalize }}; --up: {{ ladder.up_share|unlocalize }}%;" role="list" aria-label="Classement momentum, du plus fort au plus faible">
+		{% for bar in ladder.bars %}
+			<div class="rung q{{ bar.quintile }}{% if bar.held %} is-held{% endif %}" role="listitem" tabindex="0" style="--i: {{ bar.index|unlocalize }};"
+				aria-label="{{ bar.rank }}. {{ bar.ticker }}, {{ bar.score|pct }} sur 12 mois, quintile {{ bar.quintile }}{% if bar.held %}, détenu{% endif %}">
+				<div class="rung-plot" aria-hidden="true">
+					<div class="rung-up">{% if bar.positive %}<span class="bar" style="--h: {{ bar.height|unlocalize }}%;"></span>{% endif %}</div>
+					<div class="rung-down">{% if not bar.positive %}<span class="bar" style="--h: {{ bar.height|unlocalize }}%;"></span>{% endif %}</div>
+				</div>
+				<span class="rung-label" aria-hidden="true">{{ bar.ticker }}</span>
+				<span class="rung-tip" aria-hidden="true"><b>{{ bar.rank }}. {{ bar.ticker }}</b> {{ bar.score|pct }}<br>{{ bar.name|default:bar.ticker|truncatechars:34 }}</span>
+			</div>
+		{% endfor %}
+	</div>
+	<div class="zones" style="--cols: {{ ladder.count|unlocalize }};" aria-hidden="true">
+		{% for segment in ladder.segments %}
+			<div class="zone q{{ segment.quintile }}" style="grid-column: span {{ segment.count|unlocalize }};">
+				{% if segment.quintile == 1 or segment.quintile == 5 %}<strong>{{ segment.label }}</strong>{{ segment.count|unlocalize }} titres{% else %}Q{{ segment.quintile }}{% endif %}
+			</div>
+		{% endfor %}
+	</div>
+</div>
+<p class="legend"><span class="held-key">Titre détenu dans un portefeuille</span><span>Rendement sur 12 mois, hors dernier mois</span><span>Survolez une barre pour le détail</span></p>

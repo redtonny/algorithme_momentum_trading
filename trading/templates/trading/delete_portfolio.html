@@ -1,25 +1,20 @@
 {% extends "trading/base.html" %}
+{% load desk %}
 
 {% block title %}Supprimer {{ portfolio.name }} · Momentum Desk{% endblock %}
-{% block breadcrumb %}<a href="{% url 'trading:portfolio_list' %}">Portefeuilles</a> / Suppression{% endblock %}
 
 {% block content %}
-<div class="page-head">
-	<div>
-		<p class="eyebrow">Action irréversible</p>
-		<h1>Supprimer un portefeuille</h1>
-		<p class="page-subtitle">Vérifiez le portefeuille avant de confirmer.</p>
-	</div>
-</div>
+<p class="crumb"><a href="{% url 'trading:portfolio_list' %}">Portefeuilles</a> / <a href="{% url 'trading:portfolio_detail' portfolio.id %}">{{ portfolio.name }}</a></p>
 
-<section class="confirm-box">
-	<h2>{{ portfolio.name }}</h2>
-	<p>La suppression du portefeuille effacera aussi ses positions, ordres et données de performance associés.</p>
+<section class="panel danger-panel" aria-labelledby="delete-title">
+	<h2 id="delete-title">Supprimer {{ portfolio.name }} ?</h2>
+	<p>Ses positions, ses ordres et son historique seront effacés de l’application. Le compte chez votre courtier n’est pas modifié : les positions réelles y restent.</p>
+	<p>Valeur actuelle : <strong>{{ portfolio.total_value|money }}</strong></p>
 	<form method="post">
 		{% csrf_token %}
-		<div class="button-row">
-			<button class="btn btn-danger" type="submit"><i class="bi bi-trash3"></i>Supprimer définitivement</button>
-			<a class="btn btn-secondary" href="{% url 'trading:portfolio_detail' portfolio.id %}">Conserver</a>
+		<div class="actions" style="margin-top:22px">
+			<button class="btn btn-danger" type="submit">Supprimer le portefeuille</button>
+			<a class="btn btn-quiet" href="{% url 'trading:portfolio_detail' portfolio.id %}">Garder le portefeuille</a>
 		</div>
 	</form>
 </section>

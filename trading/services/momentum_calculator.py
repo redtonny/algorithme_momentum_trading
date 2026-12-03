@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from django.conf import settings
 from django.utils import timezone
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Dict, List, Optional, Tuple
 import pandas as pd
@@ -88,6 +88,8 @@ class MomentumCalculator:
             logger.error(
                 f"Error fetching price from API for {ticker}: Invalid API response"
             )
+            return None
+
     def calculate_momentum_scores_bulk(
         self, stock_list: List[Stock]= None, calculation_date: datetime= None
     ) -> List[MomentumScore]:
@@ -204,7 +206,7 @@ class MomentumCalculator:
             f"Using individual API calls for {len(stock_list)} stocks with rate limiting"
         )
         
-        for i, stock in enumerate[Stock](stock_list):
+        for i, stock in enumerate(stock_list):
             try:
                 momentum= self.calculate_momentum_for_stock(stock, calculation_date)
                 if momentum is not None:
@@ -268,13 +270,18 @@ class MomentumCalculator:
         return [score.stock for score in momentum_scores]
     
     def update_stock_universe(self, tickers: List[str] = None) -> List[Stock]:
+        # L'univers par défaut est la liste des grandes capitalisations du S&P 500
+        # définie dans momentum_universe (Massive n'expose pas la composition de l'indice).
+        from trading.services.momentum_universe import SP500_LARGE_CAPS
+
         if tickers is None:
-            tickers = self.massive_client.get_sp500_tickers()
-            
+            tickers = list(SP500_LARGE_CAPS)
+
         stocks = []
         for ticker in tickers:
             stock, created = Stock.objects.get_or_create(
-                ticker= ticker, defaults={"name": ticker, "is_active": True}
+                ticker= ticker,
+                defaults={"name": SP500_LARGE_CAPS.get(ticker, ticker), "is_active": True},
             )
             stocks.append(stock)
 
@@ -287,18 +294,19 @@ class MomentumCalculator:
         start_date = end_date - timedelta(days=days_back)
         
         try:
-            existing_dates = set(
-                stock.price_data.filter(
-                    date__gte=start_date, date__lte=end_date
-                ).values_list("date", flat=True)
-            )
-            
             api_data= self.massive_client.fetch_stock_data(
                 ticker= stock.ticker,
                 start_date= start_date.strftime("%Y-%m-%d"),
                 end_date= end_date.strftime("%Y-%m-%d")
             )
-            
+            bar_dates = {
+                date.fromisoformat(item["date"]) if isinstance(item["date"], str) else item["date"]
+                for item in api_data
+            }
+            existing_dates = set(
+                stock.price_data.filter(date__in=bar_dates).values_list("date", flat=True)
+            )
+
             new_records = []
             for data_point in api_data:
                 bar_date = data_point["date"]
@@ -324,7 +332,7 @@ class MomentumCalculator:
                 )
 
             if new_records:
-                PriceData.objects.bulk_create(new_records)
+                PriceData.objects.bulk_create(new_records, ignore_conflicts=True)
             logger.info(
                 "Backfilled %s price records for %s",
                 len(new_records),
@@ -351,7 +359,7 @@ class MomentumCalculator:
         return {
             "total_stocks": len(momentum_values),
             "mean_momentum": np.mean(momentum_values),
-            "median_momentum": np.mean(momentum_values),
+            "median_momentum": np.median(momentum_values),
             "std_momentum": np.std(momentum_values),
             "min_momentum": min(momentum_values),
             "max_momentum": max(momentum_values),
@@ -395,5 +403,7 @@ class MomentumCalculator:
         
         return validation_result
     
-    def get_momentum_calculator() -> MomentumCalculator:
-        return MomentumCalculator
+
+
+def get_momentum_calculator() -> MomentumCalculator:
+    return MomentumCalculator()

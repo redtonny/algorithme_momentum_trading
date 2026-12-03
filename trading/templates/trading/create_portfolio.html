@@ -1,24 +1,23 @@
 {% extends "trading/base.html" %}
 
 {% block title %}Nouveau portefeuille · Momentum Desk{% endblock %}
-{% block breadcrumb %}<a href="{% url 'trading:portfolio_list' %}">Portefeuilles</a> / Création{% endblock %}
 
 {% block content %}
+<p class="crumb"><a href="{% url 'trading:portfolio_list' %}">Portefeuilles</a></p>
 <div class="page-head">
 	<div>
-		<p class="eyebrow">Gestion du capital</p>
 		<h1>Nouveau portefeuille</h1>
-		<p class="page-subtitle">Définissez un nom et le capital de départ.</p>
+		<p>Donnez-lui un nom et le capital de départ. Vous connecterez ensuite votre compte Alpaca paper depuis sa page.</p>
 	</div>
 </div>
 
-<section class="surface form-surface">
+<section class="panel form-panel">
 	<form method="post">
 		{% csrf_token %}
 		{{ form.as_p }}
-		<div class="button-row">
-			<button class="btn" type="submit"><i class="bi bi-check2"></i>Créer le portefeuille</button>
-			<a class="btn btn-secondary" href="{% url 'trading:portfolio_list' %}">Annuler</a>
+		<div class="actions">
+			<button class="btn" type="submit">Créer le portefeuille</button>
+			<a class="btn btn-quiet" href="{% url 'trading:portfolio_list' %}">Annuler</a>
 		</div>
 	</form>
 </section>

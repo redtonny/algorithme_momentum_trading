@@ -7,6 +7,15 @@ class PortfolioForm(forms.ModelForm):
     class Meta:
         model = Portfolio
         fields = ("name", "description", "initial_cash")
+        labels = {
+            "name": "Nom",
+            "description": "Description",
+            "initial_cash": "Capital de départ ($)",
+        }
+        help_texts = {
+            "description": "Facultatif : l’objectif ou le style de ce portefeuille.",
+            "initial_cash": "Sert de référence ; la valeur réelle vient du courtier après synchronisation.",
+        }
         widgets = {
             "name": forms.TextInput(attrs={"placeholder": "Ex. Long terme"}),
             "description": forms.Textarea(attrs={"rows": 3}),

@@ -5,9 +5,9 @@ from django.utils import timezone
 from datetime import datetime, timedelta
 from typing import Dict, List, Tuple
 import logging
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from trading.models import MomentumScore, Stock, TradingSignal, RebalanceEvent
-from portfolio.models import Portfolio, Position
+from portfolio.models import Portfolio
 
 logger= logging.getLogger(__name__)
 
@@ -37,6 +37,17 @@ class MomentumTradingStrategy:
         if not scores:
             raise ValueError("Aucun score momentum disponible pour cette date.")
 
+        existing_signals = list(
+            TradingSignal.objects.filter(
+                portfolio=portfolio, signal_date=calculation_date
+            ).select_related("stock", "momemtum_score")
+        )
+        if existing_signals:
+            return (
+                [signal for signal in existing_signals if signal.signal_type == "BUY"],
+                [signal for signal in existing_signals if signal.signal_type == "SELL"],
+            )
+
         total_scores = len(scores)
         for index, score in enumerate(scores):
             score.rank = index + 1
@@ -50,10 +61,6 @@ class MomentumTradingStrategy:
                 quantity__gt=0
             ).select_related("stock")
         }
-        TradingSignal.objects.filter(
-            portfolio=portfolio, signal_date=calculation_date, is_executed=False
-        ).delete()
-
         buy_scores = [
             score for score in scores
             if score.quintile == 1 and score.stock_id not in positions
@@ -62,8 +69,13 @@ class MomentumTradingStrategy:
             score for score in scores
             if score.quintile == 5 and score.stock_id in positions
         ]
-        cash = portfolio.current_cash or Decimal("0")
-        allocation = cash / len(buy_scores) if buy_scores else Decimal("0")
+        # On garde une réserve de liquidités (CASH_RESERVE_RATIO, 5 % par défaut).
+        cash = portfolio.available_cash_for_trading()
+        allocation = (
+            (cash / len(buy_scores)).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+            if buy_scores
+            else Decimal("0")
+        )
 
         buy_signals = [
             TradingSignal.objects.create(
@@ -123,6 +135,21 @@ class MomentumTradingStrategy:
             execution_status= "IN_PROGRESS",
         )
         
+        try:
+            self._run_rebalance_steps(rebalance_event, calculation_date)
+        except Exception as error:
+            if rebalance_event.execution_status != "FAILED":
+                rebalance_event.execution_status = "FAILED"
+                rebalance_event.error_message = str(error)
+                rebalance_event.save(update_fields=["execution_status", "error_message"])
+            logger.exception("Rebalance failed for %s", calculation_date)
+            raise
+
+        logger.info(f"Rebalance completed successfully for {calculation_date}")
+
+        return rebalance_event
+
+    def _run_rebalance_steps(self, rebalance_event: RebalanceEvent, calculation_date) -> None:
         #Step 1: Update stock universe and calculate momentum scores
         stocks= self.momentum_calculator.update_stock_universe()
         momentum_scores= self.momentum_calculator.calculate_momentum_scores_bulk(
@@ -144,7 +171,7 @@ class MomentumTradingStrategy:
         rebalance_event.save()
         
         #Step 4: Execute trades
-        self.execute_trading_signals(buy_signals, sell_signals, rebalance_event)
+        self.execute_trading_signal(buy_signals, sell_signals, rebalance_event)
         
         #Step 5: Update portofolio value:
         self.portfolio.calculate_total_value()
@@ -154,85 +181,11 @@ class MomentumTradingStrategy:
         rebalance_event.execution_status= "COMPLETED"
         rebalance_event.completed_at= timezone.now()
         rebalance_event.save()
-        
-        logger.info(f"Rebalance completed successfully for {calculation_date}")
-        
-        return rebalance_event
     
     def generate_trading_signals(
         self, calculation_date: datetime = None
     ) -> Tuple[List[TradingSignal], List[TradingSignal]]:
-        if calculation_date is None:
-            calculation_date= timezone.now().date()
-        
-        #Get current portfolio positions
-        current_positions={
-            pos.stock: pos for pos in self.portfolio.get_current_positions()
-        }
-        
-        #Get top quintile stocks (buy candidates)
-        top_quintile_stocks = self.momentum_calculator.get_top_quintile_stocks(
-            calculation_date
-        )
-        
-        #Get bottom quintile stocks (sell candidates)
-        bottom_quintile_stocks = self.momentum_calculator.get_bottom_quintile_stocks(
-            calculation_date
-        )
-        
-        buy_signals= []
-        sell_signals= []
-        
-        # Generate sell signals for positions in bottom quintile
-        for stock in bottom_quintile_stocks:
-            if stock in current_positions:
-                position= current_positions[stock]
-                momentum_score= stock.momentum_scores.filter(
-                    calculation_date= calculation_date
-                ).first()
-                
-                sell_signals= TradingSignal.objects.create(
-                    stock= stock,
-                    signal_date= calculation_date,
-                    signal_type= "SELL",
-                    momentum_score= momentum_score,
-                    target_quantity= position.quantity,
-                    target_value= position.current_value,
-                    reason= f"Stock in bottom quintile (rank {momentum_score.rank if momentum_score else 'N/A'})",
-                )
-                sell_signals.append(sell_signals)
-        
-        #Generate by signals fro top quintile stocks not in portfolio
-        available_cash= self.trading_executor.get_available_cash_for_trading(
-            self.portfolio
-        )
-        
-        # FIlter out stock already in portfolio
-        buy_candidates= [
-            stock for stock in top_quintile_stocks if stock not in current_positions
-        ]
-        
-        if buy_candidates and available_cash >0:
-            #Calculate equal weight allocation
-            allocation_per_stock= available_cash / len(buy_candidates)
-            
-            for stock in buy_candidates:
-                momentum_score= stock.momentum_scores.filter(
-                    calculation_date= calculation_date
-                ).first()
-                
-                buy_signals= TradingSignal.objects.create(
-                    stock= stock,
-                    signal_date= calculation_date,
-                    signal_type= "BUY",
-                    momentum_score= momentum_score,
-                    target_value= allocation_per_stock,
-                    reason= f"Stock in top quintile (rank  {momentum_score.rank if momentum_score else 'N/A'})",
-                )
-                buy_signals.append(buy_signals)
-        logger.info(f"Generated {len(buy_signals)} buy signals and {len(sell_signals)} sell signals")
-        
-        return buy_signals, sell_signals
+        return self.generate_signals_from_scores(self.portfolio, calculation_date)
     
             
     def execute_trading_signal(
@@ -241,42 +194,22 @@ class MomentumTradingStrategy:
         sell_signals: List[TradingSignal],
         rebalance_event: RebalanceEvent
     ):
-        # Execute sell orders first to free up cash
-        sell_stocks= [signal.stock for signal in sell_signals]
-        sell_trades= self.trading_executor.execute_sell_orders(
-            self.portfolio, sell_stocks
-        )
-        
-        # Mark sell signals as executed
-        for signal in sell_signals:
-            signal.is_executed= True
-            signal.executed_at= timezone.now()
-            signal.save()
-        
-        # Calculate total value available for buying
-        # This includes current cash plus proceeds from sells
-        total_sell_value= sum(
-            signal.target_value for signal in sell_signals if signal.target_value
-        )
-        
-        available_for_buying= self.portfolio.current_cash + total_sell_value
-        
-        # Execute buy orders
-        buy_stocks= [signal.stock for signal in buy_signals]
-        buy_trades= []
-        if buy_stocks and available_for_buying > 0:
-            buy_trades= self.trading_executor.execute_buy_orders(
-                self.portfolio, buy_stocks, available_for_buying
-            )
-        
-            # Mark buy signals as executed
-            for signal in buy_signals:
-                signal.is_executed= True
-                signal.executed_at= timezone.now()
-                signal.save()
-        logger.info(
-            f"Executed {len(sell_trades)} sell orders and {len(buy_trades)} buy orders"
-        )
+        executed_trades = []
+        errors = []
+        for signal in [*sell_signals, *buy_signals]:
+            if signal.is_executed:
+                continue
+            try:
+                executed_trades.append(self.trading_executor.execute_signal(signal))
+            except (ValueError, RuntimeError) as error:
+                errors.append(str(error))
+
+        logger.info("Submitted %s trading orders", len(executed_trades))
+        if errors:
+            rebalance_event.error_message = "\n".join(errors)
+            rebalance_event.execution_status = "FAILED"
+            rebalance_event.save(update_fields=["error_message", "execution_status"])
+            raise RuntimeError("One or more trading orders could not be submitted.")
         
     def get_strategy_performance(self, days_back: int = 30) -> Dict:
         start_date= timezone.now().date() - timedelta (days=days_back)
@@ -294,13 +227,13 @@ class MomentumTradingStrategy:
         # Get portfolio performance
         performance_metrics= self.portfolio.performance_metrics.filter(
             date__gte= start_date
-        ).order_buy("-date")
+        ).order_by("-date")
         
         buy_signals_count= recent_signals.filter(signal_type="BUY").count()
         sell_signals_count= recent_signals.filter(signal_type="SELL").count()
         
         # Calculate returns if we have performance data
-        return_data= None
+        returns_data= None
         if performance_metrics.count() >=2:
             latest= performance_metrics.first()
             earliest= performance_metrics.last()
@@ -393,7 +326,9 @@ class MomentumTradingStrategy:
         
         return results
     
-    def het_strategy_engine(portfolio: Portfolio) -> MomentumTradingStrategy:
-        return MomentumTradingStrategy
+
+
+def get_strategy_engine(portfolio: Portfolio) -> MomentumTradingStrategy:
+    return MomentumTradingStrategy(portfolio)
         
         

@@ -21,10 +21,13 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-@j6sy)7zx0_yn_pfq$57p5du_#$$f+)ykkyp2k!!a0l=!5xlzr'
+SECRET_KEY = config(
+    "SECRET_KEY",
+    default='django-insecure-@j6sy)7zx0_yn_pfq$57p5du_#$$f+)ykkyp2k!!a0l=!5xlzr',
+)
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = config("DEBUG", default=True, cast=bool)
 
 ALLOWED_HOSTS = []
 
@@ -65,6 +68,7 @@ TEMPLATES = [
                 'django.template.context_processors.request',
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
+                'trading.context_processors.desk',
             ],
         },
     },
@@ -106,9 +110,9 @@ AUTH_PASSWORD_VALIDATORS = [
 # Internationalization
 # https://docs.djangoproject.com/en/6.1/topics/i18n/
 
-LANGUAGE_CODE = 'en-us'
+LANGUAGE_CODE = 'fr'
 
-TIME_ZONE = 'UTC'
+TIME_ZONE = 'Europe/Paris'
 
 USE_I18N = True
 
@@ -133,5 +137,10 @@ MAILERS = {
 MASSIVE_API_KEY = config("MASSIVE_API_KEY", default="")
 SNAPTRADE_CLIENT_SECRET= config("SNAPTRADE_CLIENT_SECRET", default="")
 SNAPTRADE_CLIENT_ID= config("SNAPTRADE_CLIENT_ID", default="")
+# Courtier proposé dans le portail SnapTrade (vide = liste complète des courtiers)
+SNAPTRADE_BROKER= config("SNAPTRADE_BROKER", default="ALPACA-PAPER")
+REBALANCE_FREQUENCY= config("REBALANCE_FREQUENCY", default="monthly")
+# Part des liquidités jamais investie par la stratégie (0.05 = 5 %)
+CASH_RESERVE_RATIO= config("CASH_RESERVE_RATIO", default="0.05")
 MOMENTUM_LOOKBACK_MONTHS= 12
 MOMENTUM_SKIP_MONTHS= 1

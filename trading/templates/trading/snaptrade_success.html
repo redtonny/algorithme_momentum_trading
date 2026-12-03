@@ -1,19 +1,22 @@
 {% extends "trading/base.html" %}
+{% load desk %}
 
-{% block title %}Compte connecté · Momentum Desk{% endblock %}
-{% block breadcrumb %}Connexion courtier{% endblock %}
+{% block title %}Connexion du courtier · Momentum Desk{% endblock %}
 
 {% block content %}
-<div class="page-head">
-	<div>
-		<p class="eyebrow">Connexion courtier</p>
-		<h1>Compte connecté</h1>
-		<p class="page-subtitle">Le parcours de connexion SnapTrade est terminé.</p>
-	</div>
-</div>
-<section class="surface" style="max-width: 650px; padding: 26px;">
-	<p class="positive" style="font-size: 16px;"><i class="bi bi-check-circle-fill"></i> Connexion confirmée</p>
-	<p class="muted">Vous pouvez revenir à vos portefeuilles pour consulter les données disponibles.</p>
-	<a class="btn" href="{% url 'trading:portfolio_list' %}"><i class="bi bi-wallet2"></i>Ouvrir les portefeuilles</a>
+<section class="panel form-panel" aria-labelledby="connect-title">
+	{% if portfolio and portfolio.is_connected %}
+		<h1 id="connect-title" style="font-size:24px;font-weight:700;letter-spacing:-.015em">Compte connecté à {{ portfolio.name }}</h1>
+		<p style="margin-top:8px;color:var(--ink-soft)">Positions et liquidités ont été synchronisées depuis le courtier. Valeur actuelle : <strong style="color:var(--ink)">{{ portfolio.total_value|money }}</strong>.</p>
+		<div class="actions" style="margin-top:22px"><a class="btn" href="{% url 'trading:portfolio_detail' portfolio.id %}">Ouvrir {{ portfolio.name }}</a></div>
+	{% elif portfolio %}
+		<h1 id="connect-title" style="font-size:24px;font-weight:700;letter-spacing:-.015em">La connexion n’est pas terminée</h1>
+		<p style="margin-top:8px;color:var(--ink-soft)">Aucun compte n’a pu être rattaché à {{ portfolio.name }}. Relancez la connexion depuis la page du portefeuille et terminez le parcours SnapTrade.</p>
+		<div class="actions" style="margin-top:22px"><a class="btn" href="{% url 'trading:portfolio_detail' portfolio.id %}">Retour au portefeuille</a></div>
+	{% else %}
+		<h1 id="connect-title" style="font-size:24px;font-weight:700;letter-spacing:-.015em">Connexion du courtier</h1>
+		<p style="margin-top:8px;color:var(--ink-soft)">Ouvrez un portefeuille et choisissez « Connecter Alpaca paper » pour relier votre compte.</p>
+		<div class="actions" style="margin-top:22px"><a class="btn" href="{% url 'trading:portfolio_list' %}">Voir les portefeuilles</a></div>
+	{% endif %}
 </section>
 {% endblock %}

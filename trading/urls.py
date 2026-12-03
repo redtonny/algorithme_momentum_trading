@@ -20,5 +20,15 @@ urlpatterns = [
         views.delete_portfolio,
         name="delete_portfolio",
     ),
+    path(
+        "portfolios/<int:portfolio_id>/connect/",
+        views.connect_broker,
+        name="connect_broker",
+    ),
+    path(
+        "portfolios/<int:portfolio_id>/sync/",
+        views.sync_portfolio,
+        name="sync_portfolio",
+    ),
     path("snaptrade/success/", views.snaptrade_success, name="snaptrade_success"),
 ]

@@ -1,0 +1,22 @@
+# Secrets : ne jamais versionner les clés API
+.env
+.env.*
+!.env.example
+
+# Environnement virtuel
+venv/
+.venv/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Base de données locale
+db.sqlite3
+db.sqlite3-journal
+
+# Éditeurs / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
