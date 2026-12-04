@@ -8,7 +8,7 @@
 <div class="page-head">
 	<div>
 		<h1>{{ portfolio.name }}</h1>
-		<p>{% if portfolio.is_connected %}<span class="state state-ok">Compte courtier connecté via SnapTrade</span>{% else %}<span class="state state-bad">Aucun compte courtier : les ordres ne peuvent pas être transmis</span>{% endif %}</p>
+		<p>{% if portfolio.uses_mt5 %}<span class="state state-ok">Exness · compte MT5 n° {{ portfolio.mt5_login }}</span> <span class="faint">{{ portfolio.get_strategy_display }}{% if portfolio.position_size_percent %}, {{ portfolio.position_size_percent|plain_pct:1 }} du capital par position{% endif %}{% if portfolio.allow_short %}, vente à découvert autorisée{% endif %}</span>{% elif portfolio.is_connected %}<span class="state state-ok">Compte courtier connecté via SnapTrade</span>{% else %}<span class="state state-bad">Aucun compte courtier : les ordres ne peuvent pas être transmis</span>{% endif %}</p>
 	</div>
 	<div class="actions">
 		{% if portfolio.is_connected %}
@@ -16,9 +16,12 @@
 				<button class="btn" type="submit"><i class="bi bi-arrow-repeat" aria-hidden="true"></i>Synchroniser</button>
 			</form>
 		{% endif %}
+		{% if not portfolio.uses_mt5 %}
 		<form class="inline" method="post" action="{% url 'trading:connect_broker' portfolio.id %}">{% csrf_token %}
 			<button class="btn {% if portfolio.is_connected %}btn-quiet{% endif %}" type="submit">{% if portfolio.is_connected %}Reconnecter le courtier{% else %}Connecter Alpaca paper{% endif %}</button>
 		</form>
+		{% endif %}
+		<a class="btn btn-quiet" href="{% url 'trading:portfolio_backtest' portfolio.id %}"><i class="bi bi-graph-up" aria-hidden="true"></i>Backtest</a>
 		<a class="btn btn-quiet btn-icon" href="{% url 'trading:delete_portfolio' portfolio.id %}" aria-label="Supprimer le portefeuille" title="Supprimer le portefeuille"><i class="bi bi-trash3" aria-hidden="true"></i></a>
 	</div>
 </div>
@@ -55,7 +58,7 @@
 					{% for position in positions %}
 						<tr>
 							<td><span class="sym">{{ position.stock.ticker }}</span><span class="sub">{{ position.stock.name|default:"" }}</span></td>
-							<td class="num">{{ position.quantity|qty }}</td>
+							<td class="num">{% if position.quantity < 0 %}<span class="chip chip-sell">Vendeur</span> {% endif %}{{ position.quantity|qty }} <span class="faint">{{ position.stock.unit_label }}</span></td>
 							<td class="num">{{ position.average_cost|money }}</td>
 							<td class="num">{{ position.current_price|money }}</td>
 							<td class="num"><strong>{{ position.current_value|money }}</strong></td>
@@ -83,7 +86,7 @@
 							<td class="faint">{{ trade.created_at|date:"j b, H:i" }}</td>
 							<td class="sym">{{ trade.stock.ticker }}</td>
 							<td><span class="chip chip-{{ trade.trade_type|lower }}">{{ trade.get_trade_type_display }}</span></td>
-							<td class="num">{% if trade.quantity %}{{ trade.quantity|qty }} actions{% else %}{{ trade.order_value|money }}{% endif %}</td>
+							<td class="num">{% if trade.quantity %}{{ trade.quantity|qty }} {{ trade.stock.unit_label }}{% else %}{{ trade.order_value|money }}{% endif %}</td>
 							<td class="num">{% if trade.filled_quantity %}{{ trade.filled_quantity|qty }} à {{ trade.filled_price|money }}{% else %}<span class="faint">—</span>{% endif %}</td>
 							<td><span class="state {% if trade.status == 'FILLED' %}state-ok{% elif trade.status == 'REJECTED' or trade.status == 'CANCELLED' %}state-bad{% else %}state-wait{% endif %}" {% if trade.error_message %}title="{{ trade.error_message }}"{% endif %}>{{ trade.get_status_display }}</span></td>
 						</tr>

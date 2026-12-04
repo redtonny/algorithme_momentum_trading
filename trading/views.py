@@ -7,20 +7,48 @@ from django.views.decorators.http import require_POST
 
 from portfolio.models import Portfolio
 from portfolio.models import PerformanceMetric, Position, Trade
+from trading.charts import MONTHS, compact_money, line_chart, percent
 from trading.forms import PortfolioForm
 from trading.models import MomentumScore, RebalanceEvent, Stock, TradingSignal
 from trading.services.strategy_engine import MomentumTradingStrategy
 from trading.services.momentum_calculator import MomentumCalculator
+from trading.services.brokers import get_executor
 from trading.services.snaptrade_client import get_trading_executor
 
 
 def _held_stock_ids():
-	"""Titres détenus dans au moins un portefeuille actif."""
+	"""Titres détenus (à l’achat ou à découvert) dans au moins un portefeuille actif."""
 	return set(
-		Position.objects.filter(portfolio__is_active=True, quantity__gt=0).values_list(
-			"stock_id", flat=True
-		)
+		Position.objects.filter(portfolio__is_active=True)
+		.exclude(quantity=0)
+		.values_list("stock_id", flat=True)
 	)
+
+
+def _equity_scores():
+	"""Le classement par quintile ne concerne que les actions."""
+	return MomentumScore.objects.filter(stock__asset_class=Stock.EQUITY)
+
+
+def _run_time_series(request, portfolio):
+	"""Momentum absolu (MT5) : cours, tendance de chaque instrument, puis ordres."""
+	strategy = MomentumTradingStrategy(portfolio)
+	validation = strategy.validate_strategy_setup()
+	if not validation["is_valid"]:
+		messages.error(request, "Configuration incomplète : " + " ; ".join(validation["issues"]))
+		return redirect(f"{request.path}?portfolio={portfolio.pk}")
+	try:
+		event = strategy.execute_rebalance(date.today())
+	except Exception as error:
+		messages.error(request, f"Le calcul a échoué : {error}")
+	else:
+		messages.success(
+			request,
+			f"Momentum absolu : {event.total_stocks_analyzed} instrument(s) analysé(s), "
+			f"{event.buy_signals_generated} position(s) acheteuse(s), "
+			f"{event.sell_signals_generated} vente(s) ou clôture(s).",
+		)
+	return redirect(f"{request.path}?portfolio={portfolio.pk}")
 
 
 QUINTILE_ZONES = {1: "Zone d’achat", 5: "Zone de vente"}
@@ -81,18 +109,18 @@ def _momentum_ladder(scores):
 
 
 def dashboard(request):
-	latest_score = MomentumScore.objects.order_by("-calculation_date").first()
+	latest_score = _equity_scores().order_by("-calculation_date").first()
 	latest_date = latest_score.calculation_date if latest_score else None
 	top_scores = MomentumScore.objects.none()
 	if latest_date:
 		top_scores = (
-			MomentumScore.objects.filter(calculation_date=latest_date)
+			_equity_scores().filter(calculation_date=latest_date)
 			.select_related("stock")
 			.order_by("rank", "-momentum_score")[:5]
 		)
 
 	ladder_scores = (
-		MomentumScore.objects.filter(calculation_date=latest_date)
+		_equity_scores().filter(calculation_date=latest_date)
 		.select_related("stock")
 		.order_by("-momentum_score", "stock__ticker")
 		if latest_date
@@ -124,7 +152,7 @@ def dashboard(request):
 
 
 def momentum_scores(request):
-	latest_score = MomentumScore.objects.order_by("-calculation_date").first()
+	latest_score = _equity_scores().order_by("-calculation_date").first()
 	selected_date = latest_score.calculation_date if latest_score else None
 	date_filter = request.GET.get("date", "")
 	if date_filter:
@@ -136,7 +164,7 @@ def momentum_scores(request):
 	scores = MomentumScore.objects.none()
 	if selected_date:
 		scores = (
-			MomentumScore.objects.filter(calculation_date=selected_date)
+			_equity_scores().filter(calculation_date=selected_date)
 			.select_related("stock")
 			.order_by("rank", "-momentum_score")
 		)
@@ -147,7 +175,7 @@ def momentum_scores(request):
 	for score in ranked:
 		score.is_held = score.stock_id in held
 	available_dates = (
-		MomentumScore.objects.order_by("-calculation_date")
+		_equity_scores().order_by("-calculation_date")
 		.values_list("calculation_date", flat=True)
 		.distinct()[:30]
 	)
@@ -175,6 +203,8 @@ def trading_signals(request):
 		).first()
 		if portfolio is None:
 			messages.error(request, "Sélectionne un portefeuille actif.")
+		elif portfolio.is_time_series:
+			return _run_time_series(request, portfolio)
 		else:
 			tickers = list(
 				dict.fromkeys(
@@ -206,7 +236,7 @@ def trading_signals(request):
 							stock.save(update_fields=["is_active"])
 						stocks.append(stock)
 				else:
-					stocks = list(Stock.objects.filter(is_active=True))
+					stocks = list(Stock.objects.filter(is_active=True, asset_class=Stock.EQUITY))
 
 				if not stocks:
 					messages.error(
@@ -233,7 +263,7 @@ def trading_signals(request):
 					else:
 						executed = 0
 						order_errors = []
-						executor = get_trading_executor()
+						executor = get_executor(portfolio)
 						for signal in [*sells, *buys]:
 							if signal.is_executed:
 								continue
@@ -279,7 +309,7 @@ def trading_signals(request):
 			"selected_type": selected_type,
 			"selected_portfolio": selected_portfolio,
 			"portfolios": Portfolio.objects.filter(is_active=True),
-			"latest_score_date": MomentumScore.objects.order_by(
+			"latest_score_date": _equity_scores().order_by(
 				"-calculation_date"
 			).values_list("calculation_date", flat=True).first(),
 		},
@@ -294,12 +324,12 @@ def portfolio_list(request):
 def portfolio_detail(request, portfolio_id):
 	portfolio = get_object_or_404(Portfolio, pk=portfolio_id)
 	positions = list(
-		Position.objects.filter(portfolio=portfolio, quantity__gt=0).select_related("stock")
+		Position.objects.filter(portfolio=portfolio).exclude(quantity=0).select_related("stock")
 	)
 	total = portfolio.total_value or 0
 	for position in positions:
-		position.weight = round(position.current_value / total * 100, 1) if total else 0
-	cash_weight = round(portfolio.current_cash / total * 100, 1) if total else 0
+		position.weight = round(abs(position.current_value) / total * 100, 1) if total else 0
+	cash_weight = round(max(portfolio.current_cash, 0) / total * 100, 1) if total else 0
 	trades = list(Trade.objects.filter(portfolio=portfolio).select_related("stock")[:12])
 	latest_performance = PerformanceMetric.objects.filter(portfolio=portfolio).first()
 	return render(
@@ -343,6 +373,9 @@ def delete_portfolio(request, portfolio_id):
 def connect_broker(request, portfolio_id):
 	"""Ouvre le portail SnapTrade pour relier un compte Alpaca (paper) au portefeuille."""
 	portfolio = get_object_or_404(Portfolio, pk=portfolio_id)
+	if portfolio.uses_mt5:
+		messages.info(request, "Ce portefeuille utilise le compte MT5 configuré dans .env.")
+		return redirect("trading:portfolio_detail", portfolio_id=portfolio.pk)
 	redirect_url = request.build_absolute_uri(
 		f"{reverse('trading:snaptrade_success')}?portfolio={portfolio.pk}"
 	)
@@ -375,7 +408,7 @@ def snaptrade_success(request):
 def sync_portfolio(request, portfolio_id):
 	"""Met à jour les ordres ouverts, les positions et les liquidités depuis le courtier."""
 	portfolio = get_object_or_404(Portfolio, pk=portfolio_id)
-	executor = get_trading_executor()
+	executor = get_executor(portfolio)
 	try:
 		updated_trades = executor.refresh_open_trades(portfolio)
 		positions = executor.sync_portfolio_positions(portfolio)
@@ -388,3 +421,125 @@ def sync_portfolio(request, portfolio_id):
 			f"{updated_trades} ordre(s) mis à jour.",
 		)
 	return redirect("trading:portfolio_detail", portfolio_id=portfolio.pk)
+
+
+BACKTEST_METRICS = [
+	("cagr", "Rendement annuel", "signed"),
+	("volatility", "Volatilité annuelle", "plain"),
+	("sharpe", "Ratio de Sharpe", "ratio"),
+	("max_drawdown", "Pire baisse", "signed"),
+	("positive_months", "Mois gagnants", "share"),
+]
+
+
+def _metric_text(kind, value):
+	if value is None:
+		return "—"
+	if kind == "ratio":
+		return f"{value:.2f}".replace(".", ",").replace("-", "−")
+	if kind == "share":
+		return percent(value)
+	text = percent(value, 1)
+	return f"+{text}" if kind == "signed" and value > 0 else text
+
+
+def _drawdowns(values):
+	peak, result = float("-inf"), []
+	for value in values:
+		peak = max(peak, value)
+		result.append(value / peak - 1 if peak > 0 else 0.0)
+	return result
+
+
+def _day_label(day):
+	return f"{day.day} {MONTHS[day.month - 1]} {day.year}"
+
+
+def portfolio_backtest(request, portfolio_id):
+	"""Résultats du dernier backtest du portefeuille, et relance à la demande."""
+	portfolio = get_object_or_404(Portfolio, pk=portfolio_id)
+	if request.method == "POST":
+		from trading.services.backtest_runner import perform_backtest
+
+		try:
+			# Les cours MT5 se chargent en quelques secondes ; ceux de Massive (actions)
+			# prennent plusieurs minutes : la page réutilise ceux déjà en base.
+			perform_backtest(portfolio, fetch=portfolio.uses_mt5)
+		except Exception as error:
+			messages.error(request, f"Backtest impossible : {error}")
+		else:
+			messages.success(request, "Backtest terminé.")
+		return redirect("trading:portfolio_backtest", portfolio_id=portfolio.pk)
+
+	run = portfolio.backtests.first()
+	context = {"portfolio": portfolio, "run": run}
+	if run and len(run.curve) >= 2:
+		dates = [date.fromisoformat(point[0]) for point in run.curve]
+		strategy = [point[1] for point in run.curve]
+		reference = [point[2] for point in run.curve]
+		strategy_dd, reference_dd = _drawdowns(strategy), _drawdowns(reference)
+		value_chart = line_chart(
+			dates,
+			[
+				{"key": "strategy", "label": "Stratégie", "values": strategy},
+				{"key": "reference", "label": "Référence", "values": reference},
+			],
+			compact_money,
+			compact_money,
+		)
+		drawdown_chart = line_chart(
+			dates,
+			[
+				{"key": "strategy", "label": "Stratégie", "values": strategy_dd},
+				{"key": "reference", "label": "Référence", "values": reference_dd},
+			],
+			percent,
+			lambda value: percent(value, 1),
+		)
+
+		month_ends = {}
+		for day, s_value, r_value in zip(dates, strategy, reference):
+			month_ends[(day.year, day.month)] = (s_value, r_value)
+		monthly, previous = [], (strategy[0], reference[0])
+		for (year, month), (s_value, r_value) in month_ends.items():
+			monthly.append(
+				{
+					"label": f"{MONTHS[month - 1]} {year}",
+					"strategy": s_value,
+					"strategy_change": s_value / previous[0] - 1 if previous[0] else 0,
+					"reference": r_value,
+					"reference_change": r_value / previous[1] - 1 if previous[1] else 0,
+				}
+			)
+			previous = (s_value, r_value)
+
+		context.update(
+			{
+				"value_chart": value_chart,
+				"drawdown_chart": drawdown_chart,
+				"chart_points": {
+					"xs": value_chart["xs"],
+					"rows": [
+						[
+							_day_label(day),
+							compact_money(s_value) if s_value >= 10_000 else f"{s_value:,.0f} $".replace(",", " "),
+							compact_money(r_value) if r_value >= 10_000 else f"{r_value:,.0f} $".replace(",", " "),
+							percent(s_dd, 1),
+							percent(r_dd, 1),
+						]
+						for day, s_value, r_value, s_dd, r_dd in zip(dates, strategy, reference, strategy_dd, reference_dd)
+					],
+				},
+				"metric_rows": [
+					{
+						"label": label,
+						"strategy": _metric_text(kind, run.metrics.get(key)),
+						"reference": _metric_text(kind, run.benchmark_metrics.get(key)),
+					}
+					for key, label, kind in BACKTEST_METRICS
+				],
+				"monthly": list(reversed(monthly)),
+				"years": round((dates[-1] - dates[0]).days / 365.25, 1),
+			}
+		)
+	return render(request, "trading/portfolio_backtest.html", context)

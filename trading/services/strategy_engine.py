@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from django.conf import settings
+from django.db.models import Q
 from django.utils import timezone
 from datetime import datetime, timedelta
 from typing import Dict, List, Tuple
@@ -14,11 +15,11 @@ logger= logging.getLogger(__name__)
 class MomentumTradingStrategy:
     def __init__(self, portfolio: Portfolio):
         self.portfolio= portfolio
+        from trading.services.brokers import get_executor
         from trading.services.momentum_calculator import get_momentum_calculator
-        from trading.services.snaptrade_client import get_trading_executor
 
         self.momentum_calculator= get_momentum_calculator()
-        self.trading_executor= get_trading_executor()
+        self.trading_executor= get_executor(portfolio)
         self.rebalance_frequency= getattr(settings, "REBALANCE_FREQUENCY", "weekly")
 
     @classmethod
@@ -31,7 +32,7 @@ class MomentumTradingStrategy:
 
         scores = list(
             MomentumScore.objects.filter(
-                calculation_date=calculation_date
+                calculation_date=calculation_date, stock__asset_class=Stock.EQUITY
             ).select_related("stock").order_by("-momentum_score", "stock__ticker")
         )
         if not scores:
@@ -103,10 +104,101 @@ class MomentumTradingStrategy:
             for score in sell_scores
         ]
         return buy_signals, sell_signals
-    def should_rebalance(self) -> bool:
-        last_rebalance= (
-            RebalanceEvent.objects.filter(execution_status= "COMPLETED").order_by("-date").first()
+    @classmethod
+    def generate_time_series_signals(
+        cls, portfolio: Portfolio, scores: Dict[int, MomentumScore], calculation_date
+    ) -> List[TradingSignal]:
+        """Momentum absolu : chaque instrument suit sa propre tendance sur 12 mois.
+
+        Chaque instrument reçoit la même exposition (position_size_percent de
+        la valeur du portefeuille, ou à défaut une part égale de l'équité
+        investissable après la réserve) : achat si la tendance est positive,
+        vente à découvert si elle est négative et que le portefeuille l'autorise,
+        sinon retour en liquidités. La cible est une exposition signée.
+        """
+        existing = list(
+            TradingSignal.objects.filter(
+                portfolio=portfolio, signal_date=calculation_date
+            ).select_related("stock", "momemtum_score")
         )
+        if existing:
+            return existing
+
+        instruments = list(portfolio.instruments.all())
+        if not instruments:
+            raise ValueError("Ce portefeuille n'a aucun instrument à suivre.")
+        budget = portfolio.position_budget(len(instruments))
+        held = set(
+            portfolio.positions.exclude(quantity=0).values_list("stock_id", flat=True)
+        )
+
+        signals = []
+        for stock in instruments:
+            score = scores.get(stock.pk)
+            if score is None:
+                logger.warning("Pas de score momentum pour %s : instrument ignoré.", stock)
+                continue
+            trend = score.momentum_score
+            percent = f"{trend * 100:+.1f} %".replace(".", ",")
+            if trend > 0:
+                signal_type, target = "BUY", budget
+                reason = f"Tendance 12 mois positive ({percent}) : position acheteuse."
+            elif trend < 0 and portfolio.allow_short:
+                signal_type, target = "SELL", -budget
+                reason = f"Tendance 12 mois négative ({percent}) : position vendeuse."
+            else:
+                signal_type = "SELL" if stock.pk in held else "HOLD"
+                target = Decimal("0")
+                reason = f"Tendance 12 mois négative ({percent}) : rester en liquidités."
+            signals.append(
+                TradingSignal.objects.create(
+                    stock=stock,
+                    portfolio=portfolio,
+                    signal_date=calculation_date,
+                    signal_type=signal_type,
+                    momemtum_score=score,
+                    target_value=target,
+                    reason=reason,
+                )
+            )
+        return signals
+
+    def calculate_time_series_scores(self, instruments, calculation_date) -> Dict[int, MomentumScore]:
+        """Score 12 mois en sautant le dernier mois, à partir des cours en base."""
+        period_start = calculation_date - timedelta(days=365)
+        period_end = calculation_date - timedelta(days=30)
+        scores = {}
+        for stock in instruments:
+            price_12m = self.momentum_calculator._get_price_from_db(stock, period_start)
+            price_1m = self.momentum_calculator._get_price_from_db(stock, period_end)
+            if not price_12m or not price_1m or price_12m <= 0:
+                logger.warning("Historique insuffisant pour %s.", stock)
+                continue
+            score, _ = MomentumScore.objects.update_or_create(
+                stock=stock,
+                calculation_date=calculation_date,
+                defaults={
+                    "momentum_score": ((price_1m - price_12m) / price_12m).quantize(
+                        Decimal("0.000001")
+                    ),
+                    "period_start": period_start,
+                    "period_end": period_end,
+                    "rank": None,
+                    "quintile": None,
+                    "is_top_quintile": False,
+                },
+            )
+            scores[stock.pk] = score
+        return scores
+
+    def should_rebalance(self) -> bool:
+        events = RebalanceEvent.objects.filter(execution_status= "COMPLETED")
+        if self.portfolio.is_time_series:
+            events = events.filter(portfolio=self.portfolio)
+        else:
+            # Les rééquilibrages antérieurs au suivi par portefeuille concernaient les actions.
+            events = events.filter(Q(portfolio=self.portfolio) | Q(portfolio__isnull=True))
+        last_rebalance= events.order_by("-date").first()
         
         if not last_rebalance:
             return True
@@ -128,6 +220,7 @@ class MomentumTradingStrategy:
         
         #Create rebalance event
         rebalance_event= RebalanceEvent.objects.create(
+            portfolio= self.portfolio,
             date= calculation_date,
             total_stocks_analyzed= 0,
             buy_signals_generated= 0,
@@ -136,7 +229,10 @@ class MomentumTradingStrategy:
         )
         
         try:
-            self._run_rebalance_steps(rebalance_event, calculation_date)
+            if self.portfolio.is_time_series:
+                self._run_time_series_steps(rebalance_event, calculation_date)
+            else:
+                self._run_rebalance_steps(rebalance_event, calculation_date)
         except Exception as error:
             if rebalance_event.execution_status != "FAILED":
                 rebalance_event.execution_status = "FAILED"
@@ -182,6 +278,43 @@ class MomentumTradingStrategy:
         rebalance_event.completed_at= timezone.now()
         rebalance_event.save()
     
+    def _run_time_series_steps(self, rebalance_event: RebalanceEvent, calculation_date) -> None:
+        instruments = list(self.portfolio.instruments.all())
+        if not instruments:
+            raise ValueError("Ce portefeuille n'a aucun instrument à suivre.")
+        executor = self.trading_executor
+
+        #Step 1: Prices from the broker (MT5) when it can provide them
+        if hasattr(executor, "import_daily_prices"):
+            executor.connect(self.portfolio)
+            for stock in instruments:
+                executor.import_daily_prices(stock, until=calculation_date)
+
+        #Step 2: Trend of each instrument
+        scores = self.calculate_time_series_scores(instruments, calculation_date)
+        rebalance_event.total_stocks_analyzed = len(scores)
+        if not scores:
+            raise ValueError("Aucun score momentum : historique de prix insuffisant.")
+
+        #Step 3: Current equity, then target exposures
+        executor.sync_portfolio_positions(self.portfolio)
+        signals = self.generate_time_series_signals(self.portfolio, scores, calculation_date)
+        buy_signals = [signal for signal in signals if signal.signal_type == "BUY"]
+        sell_signals = [signal for signal in signals if signal.signal_type == "SELL"]
+        rebalance_event.buy_signals_generated = len(buy_signals)
+        rebalance_event.sell_signals_generated = len(sell_signals)
+        rebalance_event.save()
+
+        #Step 4: Orders, then account state after execution
+        self.execute_trading_signal(buy_signals, sell_signals, rebalance_event)
+        executor.sync_portfolio_positions(self.portfolio)
+        self.portfolio.refresh_from_db()
+
+        rebalance_event.total_portfolio_value = self.portfolio.total_value
+        rebalance_event.execution_status = "COMPLETED"
+        rebalance_event.completed_at = timezone.now()
+        rebalance_event.save()
+
     def generate_trading_signals(
         self, calculation_date: datetime = None
     ) -> Tuple[List[TradingSignal], List[TradingSignal]]:
@@ -209,7 +342,7 @@ class MomentumTradingStrategy:
             rebalance_event.error_message = "\n".join(errors)
             rebalance_event.execution_status = "FAILED"
             rebalance_event.save(update_fields=["error_message", "execution_status"])
-            raise RuntimeError("One or more trading orders could not be submitted.")
+            raise RuntimeError("Ordre(s) non transmis : " + " ; ".join(errors))
         
     def get_strategy_performance(self, days_back: int = 30) -> Dict:
         start_date= timezone.now().date() - timedelta (days=days_back)
@@ -263,7 +396,27 @@ class MomentumTradingStrategy:
         
     def validate_strategy_setup(self) -> Dict:
         validation_result = {"is_valid": True, "issues": [], "warnings": []}
-        
+
+        if self.portfolio.uses_mt5:
+            if not self.portfolio.is_time_series:
+                validation_result["issues"].append(
+                    "Un portefeuille MT5 doit utiliser le momentum absolu."
+                )
+            if not self.portfolio.instruments.exists():
+                validation_result["issues"].append("Aucun instrument à suivre pour ce portefeuille.")
+            if not settings.MT5_LOGIN:
+                validation_result["warnings"].append(
+                    "MT5_LOGIN absent de .env : le terminal utilisera le dernier compte connecté."
+                )
+            validation_result["is_valid"] = not validation_result["issues"]
+            return validation_result
+
+        if self.portfolio.is_time_series:
+            validation_result["issues"].append(
+                "Le momentum absolu n'est disponible qu'avec un portefeuille MT5 (Exness)."
+            )
+            validation_result["is_valid"] = False
+
         # Check portfolio setup
         if not self.portfolio.snaptrade_user_id:
             validation_result["issues"].append("portfolio missing Snaptrade user ID")

@@ -45,7 +45,7 @@ class TradingSignalGenerationTests(TestCase):
 		)
 
 		with patch("trading.views.MomentumCalculator") as calculator_class:
-			with patch("trading.views.get_trading_executor") as get_executor:
+			with patch("trading.views.get_executor") as get_executor:
 				executor = get_executor.return_value
 
 				def submit_signal(signal):

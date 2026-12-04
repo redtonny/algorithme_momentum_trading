@@ -71,7 +71,7 @@
 							<td class="num {% if signal.momemtum_score %}{{ signal.momemtum_score.momentum_score|tone }}{% endif %}">{% if signal.momemtum_score %}{{ signal.momemtum_score.momentum_score|pct }}{% else %}—{% endif %}</td>
 							<td class="num">{% if signal.target_value %}{{ signal.target_value|money }}{% elif signal.target_quantity %}{{ signal.target_quantity|qty }} actions{% else %}—{% endif %}</td>
 							<td class="faint">{{ signal.portfolio.name|default:"—" }}</td>
-							<td>{% if signal.is_executed %}<span class="state state-ok">Ordre transmis</span>{% else %}<span class="state state-wait">À transmettre</span>{% endif %}</td>
+							<td>{% if signal.signal_type == 'HOLD' %}<span class="state">Aucun ordre, reste en liquidités</span>{% elif signal.is_executed %}<span class="state state-ok">Ordre transmis</span>{% else %}<span class="state state-wait">À transmettre</span>{% endif %}</td>
 						</tr>
 					{% endfor %}
 					</tbody>

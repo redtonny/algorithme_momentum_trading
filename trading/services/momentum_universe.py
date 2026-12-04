@@ -79,7 +79,13 @@ def sync_momentum_universe(calculation_date=None, api_client=None):
 
     gold, _ = Stock.objects.update_or_create(
         ticker=GOLD_TICKER,
-        defaults={"name": GOLD_NAME, "is_active": True},
+        # L'or a son propre momentum, mais n'entre pas dans les quintiles des actions.
+        defaults={
+            "name": GOLD_NAME,
+            "is_active": True,
+            "asset_class": "METAL",
+            "unit_label": "onces",
+        },
     )
     stocks[GOLD_TICKER] = gold
 

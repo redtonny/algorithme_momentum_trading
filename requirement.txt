@@ -6,3 +6,4 @@ snaptrade-python-sdk>=13.0.36,<14
 numpy
 psycopg[binary]>=3.2
 dj-database-url>=2.2
+MetaTrader5>=5.0.45; sys_platform == "win32"

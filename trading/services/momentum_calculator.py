@@ -244,7 +244,9 @@ class MomentumCalculator:
             
         MomentumScore.calculate_quintiles_for_date(calculation_date)
         
-        return MomentumScore.objects.filter(calculation_date= calculation_date).order_by("-momentum_score")
+        return MomentumScore.objects.filter(
+            calculation_date= calculation_date, stock__asset_class= Stock.EQUITY
+        ).order_by("-momentum_score")
     
     def get_top_quintile_stocks(self, calculation_date: datetime= None) -> List[Stock]:
         if calculation_date is None:

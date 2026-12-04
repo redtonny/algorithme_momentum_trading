@@ -30,5 +30,10 @@ urlpatterns = [
         views.sync_portfolio,
         name="sync_portfolio",
     ),
+    path(
+        "portfolios/<int:portfolio_id>/backtest/",
+        views.portfolio_backtest,
+        name="portfolio_backtest",
+    ),
     path("snaptrade/success/", views.snaptrade_success, name="snaptrade_success"),
 ]

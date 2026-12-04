@@ -43,7 +43,7 @@
 								<td><span class="chip chip-{{ signal.signal_type|lower }}">{{ signal.get_signal_type_display }}</span></td>
 								<td class="num">{{ signal.target_value|money }}</td>
 								<td class="faint">{{ signal.portfolio.name|default:"—" }}</td>
-								<td>{% if signal.is_executed %}<span class="state state-ok">Ordre transmis</span>{% else %}<span class="state state-wait">À transmettre</span>{% endif %}</td>
+								<td>{% if signal.signal_type == 'HOLD' %}<span class="state">Aucun ordre, reste en liquidités</span>{% elif signal.is_executed %}<span class="state state-ok">Ordre transmis</span>{% else %}<span class="state state-wait">À transmettre</span>{% endif %}</td>
 							</tr>
 						{% endfor %}
 						</tbody>

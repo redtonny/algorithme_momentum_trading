@@ -2,8 +2,21 @@ from django.db import models
 from django.utils import timezone
 
 class Stock(models.Model):
+    EQUITY = "EQUITY"
+    ASSET_CLASSES = [
+        (EQUITY, "Action"),
+        ("FOREX", "Devise"),
+        ("METAL", "Métal précieux"),
+    ]
+
     ticker= models.CharField(max_length=10, unique=True, db_index=True)
     name= models.CharField(max_length=255, blank=True)
+    # Seules les actions entrent dans le classement relatif (quintiles) du S&P 500.
+    asset_class= models.CharField(max_length=10, choices=ASSET_CLASSES, default=EQUITY, db_index=True)
+    # Nom exact du symbole chez le courtier MT5 (ex. « XAUUSDm » sur certains comptes Exness).
+    broker_symbol= models.CharField(max_length=32, blank=True)
+    # Unité d'une quantité : « actions », « onces », « GBP »…
+    unit_label= models.CharField(max_length=20, default="actions")
     sector=models.CharField(max_length=100, blank=True)
     market_cap= models.BigIntegerField(null=True, blank=True)
     is_active=models.BooleanField(default=True)
@@ -15,6 +28,10 @@ class Stock(models.Model):
 
     def __str__(self):
         return self.ticker
+
+    @property
+    def mt5_symbol(self) -> str:
+        return self.broker_symbol or self.ticker
 
 
 class PriceData(models.Model):
@@ -71,7 +88,9 @@ class MomentumScore(models.Model):
         if calculation_date is None:
              calculation_date= timezone.now().date()
              
-        scores= cls.objects.filter(calculation_date= calculation_date).order_by("-momentum_score")
+        scores= cls.objects.filter(
+            calculation_date= calculation_date, stock__asset_class= Stock.EQUITY
+        ).order_by("-momentum_score")
         
         if not scores.exists():
             return
@@ -125,6 +144,13 @@ class TradingSignal(models.Model):
         return f"{self.signal_type} {self.stock} ({self.signal_date})"
 
 class RebalanceEvent(models.Model):
+    portfolio= models.ForeignKey(
+        "portfolio.Portfolio",
+        on_delete=models.CASCADE,
+        related_name="rebalance_events",
+        null=True,
+        blank=True,
+    )
     date= models.DateField(db_index=True)
     total_stocks_analyzed= models.IntegerField()
     buy_signals_generated= models.IntegerField()
@@ -148,3 +174,28 @@ class RebalanceEvent(models.Model):
 
     def __str__(self):
         return f"Rééquilibrage {self.date} ({self.execution_status})"
+
+
+class BacktestRun(models.Model):
+    """Résultat d'un backtest : indicateurs, référence et courbe de valeur."""
+    portfolio= models.ForeignKey(
+        "portfolio.Portfolio", on_delete=models.CASCADE, related_name="backtests"
+    )
+    start_date= models.DateField()
+    end_date= models.DateField()
+    parameters= models.JSONField(default=dict)
+    metrics= models.JSONField(default=dict)
+    benchmark_metrics= models.JSONField(default=dict)
+    rebalances= models.IntegerField(default=0)
+    trades= models.IntegerField(default=0)
+    costs= models.DecimalField(max_digits=15, decimal_places=2, default=0)
+    # [[date ISO, valeur stratégie, valeur référence, exposition brute], ...]
+    curve= models.JSONField(default=list)
+    notes= models.JSONField(default=list)
+    created_at= models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"Backtest {self.portfolio} {self.start_date} → {self.end_date}"
