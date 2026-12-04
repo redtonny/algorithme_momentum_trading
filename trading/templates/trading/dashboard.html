@@ -1,0 +1,99 @@
+{% extends "trading/base.html" %}
+{% load desk %}
+
+{% block title %}Vue d’ensemble · Momentum Desk{% endblock %}
+
+{% block content %}
+<div class="stack">
+	{% if ladder %}
+		<section class="hero" aria-labelledby="hero-title">
+			<h1 class="hero-title" id="hero-title">{{ leader.ticker }} mène le classement avec {{ leader.score|pct }} sur 12 mois</h1>
+			<p class="hero-lede">
+				Classement du {{ latest_score_date|date:"j F Y" }} sur {{ ladder.count }} titres, mesuré de 12 mois à 1 mois avant la date de calcul.
+				La stratégie achète les {{ buy_zone|length }} premiers et revend les positions qui tombent parmi les {{ sell_zone|length }} derniers.
+			</p>
+			<dl class="hero-facts">
+				<div><dt class="visually-hidden">Plus faible</dt><dd style="margin:0">En queue de classement : <strong>{{ laggard.ticker }} {{ laggard.score|pct }}</strong></dd></div>
+				<div><dt class="visually-hidden">Zone d’achat</dt><dd style="margin:0">Zone d’achat : <strong>{% for bar in buy_zone %}{{ bar.ticker }}{% if not forloop.last %}, {% endif %}{% endfor %}</strong></dd></div>
+			</dl>
+			{% include "trading/_ladder.html" with ladder=ladder %}
+		</section>
+	{% else %}
+		<section class="hero">
+			<h1 class="hero-title">Aucun classement calculé</h1>
+			<p class="hero-lede">Lancez <code>python manage.py sync_momentum_universe</code> pour importer l’univers et calculer les scores, ou générez des signaux depuis la page Signaux.</p>
+			<div class="actions" style="margin-top:18px"><a class="btn" href="{% url 'trading:trading_signals' %}">Générer des signaux</a></div>
+		</section>
+	{% endif %}
+
+	<div class="split">
+		<section class="panel" aria-labelledby="signals-title">
+			<div class="panel-head">
+				<h2 id="signals-title">Signaux récents</h2>
+				<a class="aside" href="{% url 'trading:trading_signals' %}">Tout l’historique</a>
+			</div>
+			{% if latest_signals %}
+				<div class="table-wrap">
+					<table>
+						<thead><tr><th>Titre</th><th>Signal</th><th class="num">Montant visé</th><th>Portefeuille</th><th>État</th></tr></thead>
+						<tbody>
+						{% for signal in latest_signals %}
+							<tr>
+								<td><span class="sym">{{ signal.stock.ticker }}</span><span class="sub">{{ signal.stock.name }}</span></td>
+								<td><span class="chip chip-{{ signal.signal_type|lower }}">{{ signal.get_signal_type_display }}</span></td>
+								<td class="num">{{ signal.target_value|money }}</td>
+								<td class="faint">{{ signal.portfolio.name|default:"—" }}</td>
+								<td>{% if signal.is_executed %}<span class="state state-ok">Ordre transmis</span>{% else %}<span class="state state-wait">À transmettre</span>{% endif %}</td>
+							</tr>
+						{% endfor %}
+						</tbody>
+					</table>
+				</div>
+			{% else %}
+				<div class="empty"><strong>Aucun signal pour l’instant</strong>Les signaux apparaissent ici après un calcul de la stratégie.</div>
+			{% endif %}
+		</section>
+
+		<div class="stack">
+			<section class="panel" aria-labelledby="portfolios-title">
+				<div class="panel-head">
+					<h2 id="portfolios-title">Portefeuilles</h2>
+					<a class="aside" href="{% url 'trading:create_portfolio' %}">Nouveau</a>
+				</div>
+				{% if portfolios %}
+					<ul class="portfolio-list">
+						{% for portfolio in portfolios %}
+							<li><a href="{% url 'trading:portfolio_detail' portfolio.id %}">
+								<span class="name">{{ portfolio.name }}</span>
+								<span class="value">{{ portfolio.total_value|money }}</span>
+								<span class="detail">{% if portfolio.is_connected %}Courtier connecté{% else %}Courtier non connecté{% endif %}</span>
+								<span class="detail" style="text-align:right">{{ portfolio.invested_share|plain_pct }} investi</span>
+							</a></li>
+						{% endfor %}
+					</ul>
+				{% else %}
+					<div class="empty"><strong>Aucun portefeuille</strong><a class="btn" href="{% url 'trading:create_portfolio' %}">Créer un portefeuille</a></div>
+				{% endif %}
+			</section>
+
+			{% if latest_rebalance %}
+				<section class="panel" aria-labelledby="rebalance-title">
+					<div class="panel-head">
+						<h2 id="rebalance-title">Dernier rééquilibrage</h2>
+						<span class="aside">{{ latest_rebalance.date|date:"j F Y" }}</span>
+					</div>
+					<div class="panel-body">
+						<dl class="facts">
+							<div><dt>Statut</dt><dd><span class="state {% if latest_rebalance.execution_status == 'COMPLETED' %}state-ok{% elif latest_rebalance.execution_status == 'FAILED' %}state-bad{% else %}state-wait{% endif %}">{{ latest_rebalance.get_execution_status_display }}</span></dd></div>
+							<div><dt>Titres analysés</dt><dd>{{ latest_rebalance.total_stocks_analyzed }}</dd></div>
+							<div><dt>Ordres d’achat</dt><dd>{{ latest_rebalance.buy_signals_generated }}</dd></div>
+							<div><dt>Ordres de vente</dt><dd>{{ latest_rebalance.sell_signals_generated }}</dd></div>
+						</dl>
+						{% if latest_rebalance.error_message %}<p class="hint" style="margin-top:14px">{{ latest_rebalance.error_message|truncatechars:160 }}</p>{% endif %}
+					</div>
+				</section>
+			{% endif %}
+		</div>
+	</div>
+</div>
+{% endblock %}

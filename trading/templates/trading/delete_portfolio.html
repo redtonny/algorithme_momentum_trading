@@ -1,0 +1,21 @@
+{% extends "trading/base.html" %}
+{% load desk %}
+
+{% block title %}Supprimer {{ portfolio.name }} · Momentum Desk{% endblock %}
+
+{% block content %}
+<p class="crumb"><a href="{% url 'trading:portfolio_list' %}">Portefeuilles</a> / <a href="{% url 'trading:portfolio_detail' portfolio.id %}">{{ portfolio.name }}</a></p>
+
+<section class="panel danger-panel" aria-labelledby="delete-title">
+	<h2 id="delete-title">Supprimer {{ portfolio.name }} ?</h2>
+	<p>Ses positions, ses ordres et son historique seront effacés de l’application. Le compte chez votre courtier n’est pas modifié : les positions réelles y restent.</p>
+	<p>Valeur actuelle : <strong>{{ portfolio.total_value|money }}</strong></p>
+	<form method="post">
+		{% csrf_token %}
+		<div class="actions" style="margin-top:22px">
+			<button class="btn btn-danger" type="submit">Supprimer le portefeuille</button>
+			<a class="btn btn-quiet" href="{% url 'trading:portfolio_detail' portfolio.id %}">Garder le portefeuille</a>
+		</div>
+	</form>
+</section>
+{% endblock %}

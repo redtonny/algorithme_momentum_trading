@@ -1,0 +1,64 @@
+{% extends "trading/base.html" %}
+{% load desk %}
+
+{% block title %}Classement momentum · Momentum Desk{% endblock %}
+
+{% block content %}
+<div class="page-head">
+	<div>
+		<h1>Classement momentum</h1>
+		<p>Rendement de chaque titre entre 12 mois et 1 mois avant la date de calcul. Le premier quintile est acheté, le dernier est revendu.</p>
+	</div>
+	<form class="toolbar" method="get">
+		<label class="field">Date de calcul
+			<select name="date" onchange="this.form.submit()">
+				{% for available in available_dates %}
+					<option value="{{ available|date:'Y-m-d' }}" {% if available == selected_date %}selected{% endif %}>{{ available|date:"j F Y" }}</option>
+				{% empty %}
+					<option value="">Aucun calcul</option>
+				{% endfor %}
+			</select>
+		</label>
+		<noscript><button class="btn btn-quiet" type="submit">Afficher</button></noscript>
+	</form>
+</div>
+
+{% if ranked %}
+	<div class="stack">
+		<section class="hero" aria-label="Échelle de momentum">
+			{% include "trading/_ladder.html" with ladder=ladder compact=True %}
+		</section>
+
+		<section class="panel" aria-labelledby="ranking-title">
+			<div class="panel-head">
+				<h2 id="ranking-title">{{ ranked|length }} titres classés</h2>
+				<span class="aside">{% with first=ranked.0 %}Mesuré du {{ first.period_start|date:"j b Y" }} au {{ first.period_end|date:"j b Y" }}{% endwith %}</span>
+			</div>
+			<div class="table-wrap">
+				<table class="dense">
+					<thead><tr><th class="num">Rang</th><th>Titre</th><th class="num">Rendement 12 mois</th><th>Dans un portefeuille</th></tr></thead>
+					<tbody>
+					{% for score in ranked %}
+						{% ifchanged score.quintile %}
+							<tr class="group q{{ score.quintile }}"><td colspan="4"><span class="swatch"></span>
+								{% if score.quintile == 1 %}<strong>Quintile 1, zone d’achat</strong> : les titres les plus forts, achetés au rééquilibrage
+								{% elif score.quintile == 5 %}<strong>Quintile 5, zone de vente</strong> : les positions détenues ici sont revendues
+								{% else %}<strong>Quintile {{ score.quintile }}</strong>{% endif %}
+							</td></tr>
+						{% endifchanged %}
+						<tr>
+							<td class="num faint">{{ forloop.counter }}</td>
+							<td><span class="sym">{{ score.stock.ticker }}</span><span class="sub">{{ score.stock.name|default:"" }}</span></td>
+							<td class="num {{ score.momentum_score|tone }}"><strong>{{ score.momentum_score|pct }}</strong></td>
+														<td>{% if score.is_held %}<span class="state state-ok">Détenu</span>{% else %}<span class="faint">—</span>{% endif %}</td>
+						</tr>
+					{% endfor %}
+					</tbody>
+				</table>
+			</div>
+		</section>
+	</div>
+{% else %}
+	<section class="panel"><div class="empty"><strong>Aucun score pour cette date</strong>Lancez <code>python manage.py sync_momentum_universe</code> pour calculer le classement.</div></section>
+{% endif %}
+{% endblock %}

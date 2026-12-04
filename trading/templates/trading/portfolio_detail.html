@@ -1,0 +1,99 @@
+{% extends "trading/base.html" %}
+{% load desk l10n %}
+
+{% block title %}{{ portfolio.name }} · Momentum Desk{% endblock %}
+
+{% block content %}
+<p class="crumb"><a href="{% url 'trading:portfolio_list' %}">Portefeuilles</a></p>
+<div class="page-head">
+	<div>
+		<h1>{{ portfolio.name }}</h1>
+		<p>{% if portfolio.is_connected %}<span class="state state-ok">Compte courtier connecté via SnapTrade</span>{% else %}<span class="state state-bad">Aucun compte courtier : les ordres ne peuvent pas être transmis</span>{% endif %}</p>
+	</div>
+	<div class="actions">
+		{% if portfolio.is_connected %}
+			<form class="inline" method="post" action="{% url 'trading:sync_portfolio' portfolio.id %}">{% csrf_token %}
+				<button class="btn" type="submit"><i class="bi bi-arrow-repeat" aria-hidden="true"></i>Synchroniser</button>
+			</form>
+		{% endif %}
+		<form class="inline" method="post" action="{% url 'trading:connect_broker' portfolio.id %}">{% csrf_token %}
+			<button class="btn {% if portfolio.is_connected %}btn-quiet{% endif %}" type="submit">{% if portfolio.is_connected %}Reconnecter le courtier{% else %}Connecter Alpaca paper{% endif %}</button>
+		</form>
+		<a class="btn btn-quiet btn-icon" href="{% url 'trading:delete_portfolio' portfolio.id %}" aria-label="Supprimer le portefeuille" title="Supprimer le portefeuille"><i class="bi bi-trash3" aria-hidden="true"></i></a>
+	</div>
+</div>
+
+<div class="stack">
+	<section class="ledger" aria-label="Valeur du portefeuille">
+		<div>
+			<p class="ledger-value">{{ portfolio.total_value|money }}</p>
+			<p class="ledger-caption">Valeur totale, mise à jour le {{ portfolio.update_at|date:"j F à H:i" }}</p>
+		</div>
+		<dl class="ledger-figures">
+			<div class="figure"><dt>Liquidités</dt><dd>{{ portfolio.current_cash|money }}</dd></div>
+			<div class="figure"><dt>Investi</dt><dd>{{ invested_value|money }}</dd></div>
+			<div class="figure"><dt>Ordres en attente</dt><dd>{{ open_orders }}</dd></div>
+		</dl>
+		<div class="allocation">
+			<div class="alloc-bar" role="img" aria-label="Répartition : {% for position in positions %}{{ position.stock.ticker }} {{ position.weight }} %, {% endfor %}liquidités {{ cash_weight }} %">
+				{% for position in positions %}<span style="flex: {{ position.weight|unlocalize }}" title="{{ position.stock.ticker }} {{ position.weight }} %"></span>{% endfor %}<span class="cash" style="flex: {{ cash_weight|unlocalize }}" title="Liquidités {{ cash_weight }} %"></span>
+			</div>
+			<p class="alloc-legend">
+				{% for position in positions %}<span><b>{{ position.stock.ticker }}</b> {{ position.weight|plain_pct }}</span>{% endfor %}
+				<span><b>Liquidités</b> {{ cash_weight|plain_pct }}</span>
+			</p>
+		</div>
+	</section>
+
+	<section class="panel" aria-labelledby="positions-title">
+		<div class="panel-head"><h2 id="positions-title">Positions</h2><span class="aside">{{ positions|length }} ligne{{ positions|length|pluralize }}</span></div>
+		{% if positions %}
+			<div class="table-wrap">
+				<table>
+					<thead><tr><th>Titre</th><th class="num">Quantité</th><th class="num">Prix moyen</th><th class="num">Dernier prix</th><th class="num">Valeur</th><th class="num">Poids</th><th class="num">Plus-value latente</th></tr></thead>
+					<tbody>
+					{% for position in positions %}
+						<tr>
+							<td><span class="sym">{{ position.stock.ticker }}</span><span class="sub">{{ position.stock.name|default:"" }}</span></td>
+							<td class="num">{{ position.quantity|qty }}</td>
+							<td class="num">{{ position.average_cost|money }}</td>
+							<td class="num">{{ position.current_price|money }}</td>
+							<td class="num"><strong>{{ position.current_value|money }}</strong></td>
+							<td class="num faint">{{ position.weight|plain_pct }}</td>
+							<td class="num {{ position.unrealized_pnl|tone }}">{{ position.unrealized_pnl|signed_money }} <span class="faint">({{ position.unrealized_pnl_percent|plain_pct }})</span></td>
+						</tr>
+					{% endfor %}
+					</tbody>
+				</table>
+			</div>
+		{% else %}
+			<div class="empty"><strong>Aucune position ouverte</strong>{% if portfolio.is_connected %}Synchronisez après l’exécution des ordres pour voir les positions.{% else %}Connectez un compte courtier pour commencer.{% endif %}</div>
+		{% endif %}
+	</section>
+
+	<section class="panel" aria-labelledby="orders-title">
+		<div class="panel-head"><h2 id="orders-title">Ordres récents</h2><span class="aside">{{ trades|length }} dernier{{ trades|length|pluralize }}</span></div>
+		{% if trades %}
+			<div class="table-wrap">
+				<table>
+					<thead><tr><th>Passé le</th><th>Titre</th><th>Sens</th><th class="num">Montant ou quantité</th><th class="num">Exécuté</th><th>Statut</th></tr></thead>
+					<tbody>
+					{% for trade in trades %}
+						<tr>
+							<td class="faint">{{ trade.created_at|date:"j b, H:i" }}</td>
+							<td class="sym">{{ trade.stock.ticker }}</td>
+							<td><span class="chip chip-{{ trade.trade_type|lower }}">{{ trade.get_trade_type_display }}</span></td>
+							<td class="num">{% if trade.quantity %}{{ trade.quantity|qty }} actions{% else %}{{ trade.order_value|money }}{% endif %}</td>
+							<td class="num">{% if trade.filled_quantity %}{{ trade.filled_quantity|qty }} à {{ trade.filled_price|money }}{% else %}<span class="faint">—</span>{% endif %}</td>
+							<td><span class="state {% if trade.status == 'FILLED' %}state-ok{% elif trade.status == 'REJECTED' or trade.status == 'CANCELLED' %}state-bad{% else %}state-wait{% endif %}" {% if trade.error_message %}title="{{ trade.error_message }}"{% endif %}>{{ trade.get_status_display }}</span></td>
+						</tr>
+					{% endfor %}
+					</tbody>
+				</table>
+			</div>
+		{% else %}
+			<div class="empty"><strong>Aucun ordre</strong>Les ordres apparaissent ici après un calcul des signaux.</div>
+		{% endif %}
+	</section>
+</div>
+{% endblock %}

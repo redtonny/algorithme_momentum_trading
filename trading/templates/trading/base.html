@@ -1,0 +1,40 @@
+{% load static %}<!DOCTYPE html>
+<html lang="fr">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<meta name="theme-color" content="#ffffff">
+	<title>{% block title %}Momentum Desk{% endblock %}</title>
+	<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23121a2b'/%3E%3Crect x='6' y='7' width='3' height='18' fill='%230f7a5f'/%3E%3Crect x='11' y='11' width='3' height='14' fill='%23fff'/%3E%3Crect x='16' y='15' width='3' height='10' fill='%23fff'/%3E%3Crect x='21' y='19' width='3' height='6' fill='%23fff'/%3E%3Crect x='26' y='22' width='3' height='3' fill='%23c23b26'/%3E%3C/svg%3E">
+	<link rel="preconnect" href="https://fonts.googleapis.com">
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+	<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+	<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+	<link rel="stylesheet" href="{% static 'trading/desk.css' %}">
+</head>
+<body>
+{% with page=request.resolver_match.url_name %}
+<header class="masthead">
+	<div class="masthead-inner">
+		<a class="brand" href="{% url 'trading:dashboard' %}">
+			<span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></span>
+			Momentum Desk
+		</a>
+		<nav class="nav" aria-label="Navigation principale">
+			<a href="{% url 'trading:dashboard' %}" {% if page == 'dashboard' %}aria-current="page"{% endif %}>Vue d’ensemble</a>
+			<a href="{% url 'trading:momentum_scores' %}" {% if page == 'momentum_scores' %}aria-current="page"{% endif %}>Classement</a>
+			<a href="{% url 'trading:trading_signals' %}" {% if page == 'trading_signals' %}aria-current="page"{% endif %}>Signaux</a>
+			<a href="{% url 'trading:portfolio_list' %}" {% if page == 'portfolio_list' or page == 'portfolio_detail' or page == 'create_portfolio' or page == 'delete_portfolio' or page == 'snaptrade_success' %}aria-current="page"{% endif %}>Portefeuilles</a>
+		</nav>
+		<span class="market{% if market.is_open %} is-open{% endif %}">{{ market.label }}</span>
+	</div>
+</header>
+{% endwith %}
+<main class="page">
+	{% for message in messages %}
+		<div class="notice{% if message.tags == 'error' %} notice-error{% elif message.tags == 'info' %} notice-info{% endif %}" role="status">{{ message }}</div>
+	{% endfor %}
+	{% block content %}{% endblock %}
+</main>
+</body>
+</html>

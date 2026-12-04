@@ -1,0 +1,22 @@
+{% extends "trading/base.html" %}
+{% load desk %}
+
+{% block title %}Connexion du courtier · Momentum Desk{% endblock %}
+
+{% block content %}
+<section class="panel form-panel" aria-labelledby="connect-title">
+	{% if portfolio and portfolio.is_connected %}
+		<h1 id="connect-title" style="font-size:24px;font-weight:700;letter-spacing:-.015em">Compte connecté à {{ portfolio.name }}</h1>
+		<p style="margin-top:8px;color:var(--ink-soft)">Positions et liquidités ont été synchronisées depuis le courtier. Valeur actuelle : <strong style="color:var(--ink)">{{ portfolio.total_value|money }}</strong>.</p>
+		<div class="actions" style="margin-top:22px"><a class="btn" href="{% url 'trading:portfolio_detail' portfolio.id %}">Ouvrir {{ portfolio.name }}</a></div>
+	{% elif portfolio %}
+		<h1 id="connect-title" style="font-size:24px;font-weight:700;letter-spacing:-.015em">La connexion n’est pas terminée</h1>
+		<p style="margin-top:8px;color:var(--ink-soft)">Aucun compte n’a pu être rattaché à {{ portfolio.name }}. Relancez la connexion depuis la page du portefeuille et terminez le parcours SnapTrade.</p>
+		<div class="actions" style="margin-top:22px"><a class="btn" href="{% url 'trading:portfolio_detail' portfolio.id %}">Retour au portefeuille</a></div>
+	{% else %}
+		<h1 id="connect-title" style="font-size:24px;font-weight:700;letter-spacing:-.015em">Connexion du courtier</h1>
+		<p style="margin-top:8px;color:var(--ink-soft)">Ouvrez un portefeuille et choisissez « Connecter Alpaca paper » pour relier votre compte.</p>
+		<div class="actions" style="margin-top:22px"><a class="btn" href="{% url 'trading:portfolio_list' %}">Voir les portefeuilles</a></div>
+	{% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,85 @@
+{% extends "trading/base.html" %}
+{% load desk %}
+
+{% block title %}Signaux · Momentum Desk{% endblock %}
+
+{% block content %}
+<div class="page-head">
+	<div>
+		<h1>Signaux de trading</h1>
+		<p>Chaque calcul classe les titres, crée les signaux d’achat et de vente, puis transmet les ordres au courtier du portefeuille.</p>
+	</div>
+</div>
+
+<div class="stack">
+	<section class="panel" aria-labelledby="run-title">
+		<div class="panel-head">
+			<h2 id="run-title">Calculer et transmettre les ordres</h2>
+			<span class="aside">{% if latest_score_date %}Dernier classement : {{ latest_score_date|date:"j F Y" }}{% else %}Aucun classement{% endif %}</span>
+		</div>
+		<div class="panel-body">
+			<form class="toolbar" method="post">
+				{% csrf_token %}
+				<label class="field">Portefeuille
+					<select name="portfolio" required>
+						<option value="">Choisir un portefeuille</option>
+						{% for portfolio in portfolios %}
+							<option value="{{ portfolio.pk }}" {% if selected_portfolio == portfolio.pk|stringformat:"s" %}selected{% endif %}>{{ portfolio.name }}{% if not portfolio.is_connected %} (courtier non connecté){% endif %}</option>
+						{% endfor %}
+					</select>
+				</label>
+				<label class="field grow">Titres à classer
+					<input name="tickers" type="text" maxlength="500" placeholder="Vide = tout l’univers actif, ou AAPL, MSFT, NVDA" autocomplete="off">
+				</label>
+				<button class="btn" type="submit" {% if not portfolios %}disabled{% endif %}>Calculer et transmettre</button>
+			</form>
+			<p class="hint" style="margin-top:12px">Les ordres sont passés au marché, valables pour la journée. Hors séance, ils attendent l’ouverture de la Bourse de New York.</p>
+		</div>
+	</section>
+
+	<section class="panel" aria-labelledby="history-title">
+		<div class="panel-head">
+			<h2 id="history-title">Historique</h2>
+			<form class="toolbar" method="get" style="gap:8px">
+				<label class="visually-hidden" for="filter-type">Type de signal</label>
+				<select id="filter-type" name="type" onchange="this.form.submit()" style="min-width:150px">
+					<option value="">Tous les signaux</option>
+					<option value="BUY" {% if selected_type == 'BUY' %}selected{% endif %}>Achats</option>
+					<option value="SELL" {% if selected_type == 'SELL' %}selected{% endif %}>Ventes</option>
+					<option value="HOLD" {% if selected_type == 'HOLD' %}selected{% endif %}>Conservations</option>
+				</select>
+				<label class="visually-hidden" for="filter-portfolio">Portefeuille</label>
+				<select id="filter-portfolio" name="portfolio" onchange="this.form.submit()" style="min-width:170px">
+					<option value="">Tous les portefeuilles</option>
+					{% for portfolio in portfolios %}
+						<option value="{{ portfolio.pk }}" {% if selected_portfolio == portfolio.pk|stringformat:"s" %}selected{% endif %}>{{ portfolio.name }}</option>
+					{% endfor %}
+				</select>
+				<noscript><button class="btn btn-quiet" type="submit">Filtrer</button></noscript>
+			</form>
+		</div>
+		{% if signals %}
+			<div class="table-wrap">
+				<table>
+					<thead><tr><th>Date</th><th>Titre</th><th>Signal</th><th class="num">Rendement 12 mois</th><th class="num">Montant visé</th><th>Portefeuille</th><th>État</th></tr></thead>
+					<tbody>
+					{% for signal in signals %}
+						<tr>
+							<td class="faint">{{ signal.signal_date|date:"j b Y" }}</td>
+							<td><span class="sym">{{ signal.stock.ticker }}</span><span class="sub">{{ signal.reason|default:signal.stock.name }}</span></td>
+							<td><span class="chip chip-{{ signal.signal_type|lower }}">{{ signal.get_signal_type_display }}</span></td>
+							<td class="num {% if signal.momemtum_score %}{{ signal.momemtum_score.momentum_score|tone }}{% endif %}">{% if signal.momemtum_score %}{{ signal.momemtum_score.momentum_score|pct }}{% else %}—{% endif %}</td>
+							<td class="num">{% if signal.target_value %}{{ signal.target_value|money }}{% elif signal.target_quantity %}{{ signal.target_quantity|qty }} actions{% else %}—{% endif %}</td>
+							<td class="faint">{{ signal.portfolio.name|default:"—" }}</td>
+							<td>{% if signal.is_executed %}<span class="state state-ok">Ordre transmis</span>{% else %}<span class="state state-wait">À transmettre</span>{% endif %}</td>
+						</tr>
+					{% endfor %}
+					</tbody>
+				</table>
+			</div>
+		{% else %}
+			<div class="empty"><strong>Aucun signal pour ce filtre</strong>Lancez un calcul ci-dessus ou élargissez le filtre.</div>
+		{% endif %}
+	</section>
+</div>
+{% endblock %}

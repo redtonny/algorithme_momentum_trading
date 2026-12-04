@@ -1,0 +1,38 @@
+{% extends "trading/base.html" %}
+{% load desk %}
+
+{% block title %}Portefeuilles · Momentum Desk{% endblock %}
+
+{% block content %}
+<div class="page-head">
+	<div>
+		<h1>Portefeuilles</h1>
+		<p>Chaque portefeuille suit la stratégie avec son propre compte courtier.</p>
+	</div>
+	<a class="btn" href="{% url 'trading:create_portfolio' %}"><i class="bi bi-plus-lg" aria-hidden="true"></i>Nouveau portefeuille</a>
+</div>
+
+<section class="panel">
+	{% if portfolios %}
+		<div class="table-wrap">
+			<table>
+				<thead><tr><th>Portefeuille</th><th>Courtier</th><th class="num">Valeur</th><th class="num">Liquidités</th><th class="num">Positions</th><th>Créé le</th></tr></thead>
+				<tbody>
+				{% for portfolio in portfolios %}
+					<tr>
+						<td><a class="row-link" href="{% url 'trading:portfolio_detail' portfolio.id %}"><span class="sym">{{ portfolio.name }}</span><span class="sub">{{ portfolio.description|default:"Sans description" }}</span></a></td>
+						<td>{% if portfolio.is_connected %}<span class="state state-ok">Connecté</span>{% else %}<span class="state">Non connecté</span>{% endif %}</td>
+						<td class="num"><strong>{{ portfolio.total_value|money }}</strong></td>
+						<td class="num">{{ portfolio.current_cash|money }}</td>
+						<td class="num">{{ portfolio.get_current_positions.count }}</td>
+						<td class="faint">{{ portfolio.created_at|date:"j b Y" }}</td>
+					</tr>
+				{% endfor %}
+				</tbody>
+			</table>
+		</div>
+	{% else %}
+		<div class="empty"><strong>Aucun portefeuille</strong>Créez un portefeuille puis connectez-y votre compte Alpaca paper.<br><a class="btn" href="{% url 'trading:create_portfolio' %}">Créer un portefeuille</a></div>
+	{% endif %}
+</section>
+{% endblock %}
