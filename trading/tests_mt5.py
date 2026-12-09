@@ -54,10 +54,22 @@ class FakeMt5:
                 volume_max=200.0, currency_profit="USD", currency_base="GBP",
                 filling_mode=2, description="Great Britain Pound vs US Dollar",
             ),
+            "USDJPYm": SimpleNamespace(
+                name="USDJPYm", trade_contract_size=100000.0, volume_min=0.01, volume_step=0.01,
+                volume_max=200.0, currency_profit="JPY", currency_base="USD",
+                filling_mode=1, description="US Dollar vs Japanese Yen",
+            ),
+            "GBPJPYm": SimpleNamespace(
+                name="GBPJPYm", trade_contract_size=100000.0, volume_min=0.01, volume_step=0.01,
+                volume_max=200.0, currency_profit="JPY", currency_base="GBP",
+                filling_mode=1, description="Great Britain Pound vs Japanese Yen",
+            ),
         }
         self.ticks = {
             "XAUUSDm": SimpleNamespace(bid=1999.5, ask=2000.5),
             "GBPUSDm": SimpleNamespace(bid=1.2699, ask=1.2701),
+            "USDJPYm": SimpleNamespace(bid=149.99, ask=150.01),
+            "GBPJPYm": SimpleNamespace(bid=189.99, ask=190.01),
         }
         self.positions = []
         self.requests = []
@@ -185,6 +197,23 @@ class Mt5SizingTests(TestCase):
         # Sous le lot minimum : pas de position plutôt qu'un ordre refusé
         self.assertEqual(self.executor.lots_for_exposure(gold, Decimal("1000"), Decimal("2000")), Decimal("0"))
 
+    def test_yen_pairs_are_converted_to_dollars(self):
+        usdjpy, gbpjpy = self.fake.symbols["USDJPYm"], self.fake.symbols["GBPJPYm"]
+        self.assertEqual(self.executor.conversion_rate(self.fake.symbols["GBPUSDm"]), Decimal("1"))
+        self.assertEqual(self.executor.conversion_rate(gbpjpy), Decimal("1") / Decimal("150"))
+        # 1 lot USDJPY = 100 000 $ : 5 000 $ -> 0,05 lot
+        rate = self.executor.conversion_rate(usdjpy)
+        self.assertEqual(self.executor.lots_for_exposure(usdjpy, Decimal("5000"), Decimal("150"), rate), Decimal("0.05"))
+        # 1 lot GBPJPY = 100 000 £ × 190 / 150 ≈ 126 667 $ : 5 000 $ -> 0,039 -> 0,03 lot
+        self.assertEqual(self.executor.lots_for_exposure(gbpjpy, Decimal("5000"), Decimal("190"), rate), Decimal("0.03"))
+
+    def test_quote_currency_without_conversion_pair_is_refused(self):
+        self.fake.symbols["EURCHFm"] = SimpleNamespace(
+            name="EURCHFm", currency_profit="CHF", currency_base="EUR",
+        )
+        with self.assertRaisesMessage(ValueError, "USDCHF"):
+            self.executor.conversion_rate(self.fake.symbols["EURCHFm"])
+
     def test_filling_mode_follows_the_symbol(self):
         self.assertEqual(Mt5Executor._filling_mode(self.fake, self.fake.symbols["XAUUSDm"]), self.fake.ORDER_FILLING_FOK)
         self.assertEqual(Mt5Executor._filling_mode(self.fake, self.fake.symbols["GBPUSDm"]), self.fake.ORDER_FILLING_IOC)
@@ -216,6 +245,19 @@ class Mt5OrderTests(TestCase):
         self.assertEqual(trade.quantity, Decimal("23"))  # 0,23 lot = 23 onces
         signal.refresh_from_db()
         self.assertTrue(signal.is_executed)
+
+    def test_yen_pair_order_is_sized_and_valued_in_dollars(self):
+        yen = Stock.objects.create(
+            ticker="GBPJPY", asset_class="FOREX", broker_symbol="GBPJPYm", unit_label="GBP",
+        )
+        self.assertEqual(yen.quote_currency, "JPY")
+        signal = make_signal(self.portfolio, yen, "12700")
+
+        trade = self.executor.execute_signal(signal)[0]
+
+        self.assertEqual(self.fake.requests[0]["volume"], 0.10)  # 12 700 / 126 667 $
+        self.assertEqual(trade.quantity, Decimal("10000"))  # 10 000 GBP
+        self.assertAlmostEqual(float(trade.order_value), 10000 * 190.01 / 150, places=1)
 
     def test_long_to_short_closes_the_buy_then_opens_a_sell(self):
         self.fake.add_position("XAUUSDm", "BUY", 0.30, 1900.0)

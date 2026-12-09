@@ -56,6 +56,26 @@ class TimeSeriesBacktestTests(TestCase):
             run_backtest(daily_prices(days=200, UP=0.001), BacktestConfig("TIME_SERIES"))
 
 
+class CurrencyConversionBacktestTests(TestCase):
+    def test_rates_of_one_change_nothing(self):
+        prices = daily_prices(UP=0.001, DOWN=-0.0005)
+        plain = run_backtest(prices, BacktestConfig("TIME_SERIES"))
+        ones = run_backtest(prices, BacktestConfig("TIME_SERIES"), fx=prices * 0 + 1)
+        self.assertAlmostEqual(plain.equity.iloc[-1], ones.equity.iloc[-1], places=6)
+
+    def test_yen_quoted_pair_is_sized_and_valued_in_dollars(self):
+        # USDJPY qui monte de 150 à ~180 : 1 yen = 1 / USDJPY dollar.
+        prices = daily_prices(USDJPY=0.0002) * 1.5
+        fx = 1 / prices
+        result = run_backtest(prices, BacktestConfig("TIME_SERIES", cost_bps=0), fx=fx)
+
+        # Exposition = 95 % du capital en dollars (et non 95 % × 150).
+        self.assertAlmostEqual(result.exposure.iloc[0], 0.95, delta=0.01)
+        # Un long USDJPY gagne en dollars quand le yen baisse.
+        self.assertGreater(result.metrics["total_return"], 0)
+        self.assertLess(result.metrics["total_return"], 0.3)
+
+
 class CrossSectionalBacktestTests(TestCase):
     def test_buys_the_top_quintile_and_beats_an_equal_weight_universe(self):
         paths = {f"S{i}": (i - 4) * 0.0004 for i in range(10)}  # S9 monte le plus, S0 baisse

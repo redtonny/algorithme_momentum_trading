@@ -12,6 +12,10 @@ Le score est celui du calcul en production : (prix il y a 30 jours − prix il y
 365 jours) / prix il y a 365 jours, chaque prix étant pris au plus près dans une
 fenêtre de 7 jours. Les dividendes et les frais de financement (swap) ne sont pas
 pris en compte ; un coût de transaction fixe (en points de base) l'est.
+
+Devises : le signal se calcule sur le cours coté (USDJPY en yens), mais les gains
+et l'exposition sont convertis dans la devise du compte avec ``fx`` (valeur d'une
+unité de la devise de cotation en devise du compte, jour par jour).
 """
 from __future__ import annotations
 
@@ -113,8 +117,14 @@ def performance(equity: pd.Series) -> Dict[str, float]:
     }
 
 
-def run_backtest(prices: pd.DataFrame, config: BacktestConfig) -> BacktestResult:
-    """Rejoue la stratégie jour par jour sur un tableau de clôtures (dates × tickers)."""
+def run_backtest(
+    prices: pd.DataFrame, config: BacktestConfig, fx: Optional[pd.DataFrame] = None
+) -> BacktestResult:
+    """Rejoue la stratégie jour par jour sur un tableau de clôtures (dates × tickers).
+
+    fx : même forme que prices, taux devise de cotation -> devise du compte
+    (absent = tout est coté dans la devise du compte).
+    """
     prices = prices.sort_index().astype(float)
     prices = prices.loc[:, prices.notna().any()].dropna(how="all")
     if prices.empty:
@@ -128,29 +138,46 @@ def run_backtest(prices: pd.DataFrame, config: BacktestConfig) -> BacktestResult
         )
     start = min(schedule)
     marks = prices.ffill().loc[start:]
+    rates = pd.DataFrame(1.0, index=prices.index, columns=prices.columns)
+    if fx is not None:
+        rates.update(fx.reindex(prices.index).ffill().bfill().reindex(columns=prices.columns))
+    rates = rates.loc[start:]
 
-    cash = float(config.initial_capital)
+    # Comptabilité de type CFD : l'équité varie du gain de chaque position, calculé
+    # dans la devise de cotation puis converti ; « liquidités » = équité − positions.
+    equity_value = float(config.initial_capital)
     units: Dict[str, float] = {}
     cost_rate = config.cost_bps / 10_000
     trades = 0
     costs = 0.0
     equity_points, exposure_points = [], []
 
-    def trade(ticker: str, delta_units: float, price: float) -> None:
-        nonlocal cash, trades, costs
+    def trade(ticker: str, delta_units: float, unit_value: float) -> None:
+        nonlocal equity_value, trades, costs
         if not delta_units:
             return
-        notional = delta_units * price
-        fee = abs(notional) * cost_rate
-        cash -= notional + fee
+        fee = abs(delta_units * unit_value) * cost_rate
+        equity_value -= fee
         costs += fee
         trades += 1
         units[ticker] = units.get(ticker, 0.0) + delta_units
 
+    previous = None
     for day, row in marks.iterrows():
+        fx_row = rates.loc[day]
+        # Valeur d'une unité de chaque instrument, en devise du compte.
+        value = {t: row[t] * fx_row[t] for t in prices.columns}
+        if previous is not None:
+            equity_value += sum(
+                q * (row[t] - previous[t]) * fx_row[t]
+                for t, q in units.items()
+                if q and not np.isnan(row[t]) and not np.isnan(previous[t])
+            )
+        previous = row
+
         if day in schedule:
             scores = momentum_scores(prices.loc[:day], day, config)
-            equity_now = cash + sum(q * row[t] for t, q in units.items() if not np.isnan(row[t]))
+            equity_now = equity_value
             if config.strategy == "TIME_SERIES":
                 tradable = [t for t in prices.columns if not np.isnan(row[t])]
                 count = len(prices.columns)
@@ -164,8 +191,8 @@ def run_backtest(prices: pd.DataFrame, config: BacktestConfig) -> BacktestResult
                     if score is None:
                         continue
                     direction = 1 if score > 0 else (-1 if score < 0 and config.allow_short else 0)
-                    target = _round_units(direction * budget / row[ticker], config.unit_step.get(ticker))
-                    trade(ticker, target - units.get(ticker, 0.0), row[ticker])
+                    target = _round_units(direction * budget / value[ticker], config.unit_step.get(ticker))
+                    trade(ticker, target - units.get(ticker, 0.0), value[ticker])
             else:
                 ranked = sorted(scores.items(), key=lambda item: (-item[1], item[0]))
                 total = len(ranked)
@@ -173,15 +200,14 @@ def run_backtest(prices: pd.DataFrame, config: BacktestConfig) -> BacktestResult
                 held = {t for t, q in units.items() if q > 0}
                 buys = [t for t, q in quintile.items() if q == 1 and t not in held and not np.isnan(row[t])]
                 sells = [t for t in held if quintile.get(t) == 5]
+                cash = equity_value - sum(q * value[t] for t, q in units.items() if not np.isnan(value[t]))
                 allocation = max(cash, 0) * (1 - config.reserve_ratio) / len(buys) if buys else 0.0
                 for ticker in sells:
-                    trade(ticker, -units[ticker], row[ticker])
+                    trade(ticker, -units[ticker], value[ticker])
                 for ticker in buys:
-                    trade(ticker, allocation / row[ticker], row[ticker])
+                    trade(ticker, allocation / value[ticker], value[ticker])
 
-        positions_value = sum(q * row[t] for t, q in units.items() if not np.isnan(row[t]))
-        gross = sum(abs(q * row[t]) for t, q in units.items() if not np.isnan(row[t]))
-        equity_value = cash + positions_value
+        gross = sum(abs(q * value[t]) for t, q in units.items() if not np.isnan(value[t]))
         equity_points.append(equity_value)
         exposure_points.append(gross / equity_value if equity_value > 0 else 0.0)
 
@@ -190,7 +216,10 @@ def run_backtest(prices: pd.DataFrame, config: BacktestConfig) -> BacktestResult
 
     # Référence : univers entier à parts égales, entièrement investi (rééquilibré chaque
     # jour) ; un instrument dont l'historique commence plus tard entre à cette date.
-    daily_returns = prices.loc[start:].pct_change(fill_method=None).mean(axis=1, skipna=True).fillna(0)
+    # Rendement quotidien en devise du compte : gain coté converti / valeur de la veille.
+    quoted = prices.loc[start:]
+    instrument_returns = (quoted.diff() * rates) / (quoted.shift() * rates.shift())
+    daily_returns = instrument_returns.mean(axis=1, skipna=True).fillna(0)
     benchmark = (1 + daily_returns).cumprod() * config.initial_capital
     benchmark.name = "reference"
 

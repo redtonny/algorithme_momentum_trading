@@ -175,14 +175,30 @@ class Mt5Executor:
             raise ValueError(f"Impossible de lire le symbole « {name} » ({self.mt5.last_error()}).")
         return info
 
-    def _check_currency(self, info) -> None:
-        # Exposition en devise du compte = lots × taille du contrat × prix, valable
-        # seulement si le prix est coté dans la devise du compte (XAUUSD, GBPUSD…).
-        if info.currency_profit != self.account.currency:
-            raise ValueError(
-                f"{info.name} est coté en {info.currency_profit}, le compte est en "
-                f"{self.account.currency} : cette conversion n'est pas encore gérée."
-            )
+    def conversion_rate(self, info) -> Decimal:
+        """Valeur d'une unité de la devise de cotation, en devise du compte.
+
+        Exposition en devise du compte = lots × taille du contrat × prix × ce taux.
+        XAUUSD, EURUSD : 1. USDJPY, GBPJPY (cotés en JPY) : 1 / USDJPY.
+        """
+        quote, account = info.currency_profit, self.account.currency
+        if quote == account:
+            return Decimal("1")
+        # Même suffixe que le symbole (« m » chez Exness : GBPJPYm -> USDJPYm).
+        pair = f"{info.currency_base}{quote}"
+        suffix = info.name[len(pair):] if info.name.upper().startswith(pair) else ""
+        for symbol, inverse in ((f"{quote}{account}{suffix}", False), (f"{account}{quote}{suffix}", True)):
+            if not self.mt5.symbol_select(symbol, True):
+                continue
+            tick = self.mt5.symbol_info_tick(symbol)
+            if tick is None or not tick.bid or not tick.ask:
+                continue
+            mid = (_dec(tick.bid) + _dec(tick.ask)) / 2
+            return Decimal("1") / mid if inverse else mid
+        raise ValueError(
+            f"{info.name} est coté en {quote} : impossible de trouver le cours "
+            f"{account}{quote} pour convertir l'exposition en {account}."
+        )
 
     def _mid_price(self, info) -> Decimal:
         tick = self.mt5.symbol_info_tick(info.name)
@@ -198,12 +214,12 @@ class Mt5Executor:
         lots = min(lots, _dec(info.volume_max))
         return lots if lots >= _dec(info.volume_min) else Decimal("0")
 
-    def lots_for_exposure(self, info, exposure: Decimal, price: Decimal) -> Decimal:
+    def lots_for_exposure(self, info, exposure: Decimal, price: Decimal, rate: Decimal = Decimal("1")) -> Decimal:
         """Exposition signée en devise du compte -> volume signé en lots."""
         contract = _dec(info.trade_contract_size)
-        if not price or not contract:
+        if not price or not contract or not rate:
             return Decimal("0")
-        lots = self._round_volume(info, _dec(exposure) / (contract * price))
+        lots = self._round_volume(info, _dec(exposure) / (contract * price * rate))
         return lots if exposure >= 0 else -lots
 
     @staticmethod
@@ -272,6 +288,7 @@ class Mt5Executor:
                     continue
                 info = self.mt5.symbol_info(symbol)
                 contract = _dec(info.trade_contract_size) if info else Decimal("1")
+                rate = self.conversion_rate(info) if info else Decimal("1")
                 net_lots = sum(
                     (_dec(p.volume) if p.type == POSITION_TYPE_BUY else -_dec(p.volume) for p in items),
                     Decimal("0"),
@@ -289,13 +306,14 @@ class Mt5Executor:
                 price = _dec(items[0].price_current)
                 quantity = net_lots * contract
                 pnl = sum((_dec(p.profit) + _dec(getattr(p, "swap", 0)) for p in items), Decimal("0"))
-                cost = abs(quantity * average)
+                cost = abs(quantity * average * rate)
 
                 position, _ = Position.objects.get_or_create(portfolio=portfolio, stock=stock)
                 position.quantity = quantity.quantize(Decimal("0.000001"))
                 position.average_cost = average.quantize(Decimal("0.0001"))
                 position.current_price = price.quantize(Decimal("0.0001"))
-                position.current_value = (quantity * price).quantize(Decimal("0.0001"))
+                # Valeur en devise du compte (prix et prix moyen restent dans la devise de cotation).
+                position.current_value = (quantity * price * rate).quantize(Decimal("0.0001"))
                 position.unrealized_pnl = pnl.quantize(Decimal("0.01"))
                 position.unrealized_pnl_percent = (
                     (pnl / cost * 100).quantize(Decimal("0.0001")) if cost else Decimal("0")
@@ -334,12 +352,12 @@ class Mt5Executor:
         self.connect(portfolio)
         self._ensure_can_trade()
         info = self.symbol_info(signal.stock)
-        self._check_currency(info)
+        rate = self.conversion_rate(info)
 
         price = self._mid_price(info)
-        target = self.lots_for_exposure(info, _dec(signal.target_value), price)
+        target = self.lots_for_exposure(info, _dec(signal.target_value), price, rate)
         if signal.target_value and not target:
-            smallest = _dec(info.volume_min) * _dec(info.trade_contract_size) * price
+            smallest = _dec(info.volume_min) * _dec(info.trade_contract_size) * price * rate
             raise ValueError(
                 f"{signal.stock.ticker} : l'exposition visée ({_fr(abs(_dec(signal.target_value)))} "
                 f"{self.account.currency}) est inférieure au plus petit ordre possible "
@@ -366,20 +384,20 @@ class Mt5Executor:
             if not volume:
                 break
             side = "SELL" if item.type == POSITION_TYPE_BUY else "BUY"
-            trades.append(self._send(signal, info, side, volume, position_ticket=item.ticket))
+            trades.append(self._send(signal, info, side, volume, position_ticket=item.ticket, rate=rate))
             delta += volume if closing_buys else -volume
 
         # 2. Ouvrir le reste dans le sens de la cible.
         volume = self._round_volume(info, delta)
         if volume:
-            trades.append(self._send(signal, info, "BUY" if delta > 0 else "SELL", volume))
+            trades.append(self._send(signal, info, "BUY" if delta > 0 else "SELL", volume, rate=rate))
 
         signal.is_executed = True
         signal.executed_at = timezone.now()
         signal.save(update_fields=["is_executed", "executed_at"])
         return trades
 
-    def _send(self, signal, info, side: str, volume: Decimal, position_ticket=None) -> Trade:
+    def _send(self, signal, info, side: str, volume: Decimal, position_ticket=None, rate=Decimal("1")) -> Trade:
         mt5 = self.mt5
         tick = mt5.symbol_info_tick(info.name)
         price = tick.ask if side == "BUY" else tick.bid
@@ -405,7 +423,7 @@ class Mt5Executor:
             trade_type=side,
             quantity=volume * contract,
             price=_dec(price).quantize(Decimal("0.0001")),
-            order_value=(volume * contract * _dec(price)).quantize(Decimal("0.01")),
+            order_value=(volume * contract * _dec(price) * rate).quantize(Decimal("0.01")),  # devise du compte
             status="PENDING",
             submitted_at=timezone.now(),
         )

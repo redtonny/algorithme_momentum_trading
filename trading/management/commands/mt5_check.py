@@ -17,8 +17,8 @@ class Command(BaseCommand):
         parser.add_argument(
             "symbols",
             nargs="*",
-            default=["XAUUSD", "GBPUSD"],
-            help="Instruments à chercher (par défaut : XAUUSD GBPUSD).",
+            default=["XAUUSD", "GBPUSD", "EURUSD", "USDJPY", "GBPJPY"],
+            help="Instruments à chercher (par défaut : XAUUSD GBPUSD EURUSD USDJPY GBPJPY).",
         )
         parser.add_argument(
             "--save", action="store_true", help="Enregistre les instruments trouvés en base."

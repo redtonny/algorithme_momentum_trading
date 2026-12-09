@@ -16,6 +16,7 @@ from trading.services.backtest import BacktestConfig, run_backtest
 logger = logging.getLogger(__name__)
 
 DEFAULT_YEARS = {Portfolio.TIME_SERIES: 10, Portfolio.CROSS_SECTIONAL: 2}
+ACCOUNT_CURRENCY = "USD"
 
 
 def load_prices(stocks, since) -> pd.DataFrame:
@@ -38,6 +39,47 @@ def _universe(portfolio: Portfolio):
     return list(Stock.objects.filter(ticker__in=SP500_LARGE_CAPS, asset_class=Stock.EQUITY))
 
 
+def _conversion_stocks(stocks) -> dict:
+    """Devise de cotation -> (paire en base, inversée ?) pour la convertir en USD.
+
+    JPY -> (USDJPY, True) : 1 JPY = 1 / USDJPY dollar.
+    """
+    pairs = {}
+    for currency in {stock.quote_currency for stock in stocks} - {ACCOUNT_CURRENCY}:
+        for ticker, inverse in ((f"{ACCOUNT_CURRENCY}{currency}", True), (f"{currency}{ACCOUNT_CURRENCY}", False)):
+            stock = Stock.objects.filter(ticker=ticker).first()
+            if stock is not None:
+                pairs[currency] = (stock, inverse)
+                break
+        else:
+            raise ValueError(
+                f"Instrument coté en {currency} : enregistre d'abord la paire "
+                f"{ACCOUNT_CURRENCY}{currency} (python manage.py mt5_check "
+                f"{ACCOUNT_CURRENCY}{currency} --save) pour convertir les gains en dollars."
+            )
+    return pairs
+
+
+def conversion_rates(prices: pd.DataFrame, stocks, pairs, since) -> Optional[pd.DataFrame]:
+    """Taux devise de cotation -> USD, par instrument et par jour."""
+    if not pairs:
+        return None
+    by_ticker = {stock.ticker: stock for stock in stocks}
+    quotes = load_prices([stock for stock, _ in pairs.values()], since)
+    fx = pd.DataFrame(1.0, index=prices.index, columns=prices.columns)
+    for ticker in prices.columns:
+        currency = by_ticker[ticker].quote_currency
+        if currency not in pairs:
+            continue
+        stock, inverse = pairs[currency]
+        if stock.ticker not in quotes.columns:
+            raise ValueError(f"Aucun cours {stock.ticker} pour convertir {ticker} en dollars.")
+        series = quotes[stock.ticker].reindex(prices.index.union(quotes.index)).ffill().bfill()
+        series = series.reindex(prices.index)
+        fx[ticker] = 1 / series if inverse else series
+    return fx
+
+
 def _fetch_mt5(portfolio, stocks, days_back, say) -> dict:
     from trading.services.mt5_client import get_mt5_executor
 
@@ -50,6 +92,10 @@ def _fetch_mt5(portfolio, stocks, days_back, say) -> dict:
             added = executor.import_daily_prices(stock, days_back=days_back)
             unit_step[stock.ticker] = float(info.volume_step) * float(info.trade_contract_size)
             say(f"{stock.ticker} : {added} nouveaux cours journaliers depuis MT5")
+        for stock, _ in _conversion_stocks(stocks).values():
+            if stock not in stocks:
+                added = executor.import_daily_prices(stock, days_back=days_back)
+                say(f"{stock.ticker} (conversion en dollars) : {added} nouveaux cours depuis MT5")
     finally:
         executor.shutdown()
     return unit_step
@@ -88,6 +134,7 @@ def perform_backtest(
         _fetch_massive(stocks, since, days_back, say)
 
     prices = load_prices(stocks, since)
+    fx = conversion_rates(prices, stocks, _conversion_stocks(stocks), since) if not prices.empty else None
     capital = float(portfolio.total_value or portfolio.initial_cash or 100_000)
     config = BacktestConfig(
         strategy=portfolio.strategy,
@@ -98,7 +145,7 @@ def perform_backtest(
         cost_bps=cost_bps,
         unit_step=unit_step,
     )
-    result = run_backtest(prices, config)
+    result = run_backtest(prices, config, fx)
 
     notes = list(result.notes)
     first_day = result.equity.index[0]

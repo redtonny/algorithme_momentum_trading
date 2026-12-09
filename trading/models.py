@@ -33,6 +33,13 @@ class Stock(models.Model):
     def mt5_symbol(self) -> str:
         return self.broker_symbol or self.ticker
 
+    @property
+    def quote_currency(self) -> str:
+        """Devise de cotation : « JPY » pour USDJPY ou GBPJPY, « USD » pour une action."""
+        if self.asset_class != self.EQUITY and len(self.ticker) >= 6 and self.ticker[:6].isalpha():
+            return self.ticker[3:6].upper()
+        return "USD"
+
 
 class PriceData(models.Model):
     stock=models.ForeignKey(
