@@ -1,0 +1,28 @@
+{% load l10n %}{% localize off %}<div class="bt-frame">
+	<svg viewBox="0 0 {{ chart.width }} {{ chart.height }}" role="img" aria-label="{{ label }}. Flèches gauche et droite pour parcourir les dates." tabindex="0">
+		<g class="bt-grid" aria-hidden="true">
+			{% for tick in chart.y_ticks %}
+				<line x1="{{ chart.left }}" x2="{{ chart.right }}" y1="{{ tick.y }}" y2="{{ tick.y }}"></line>
+				<text class="bt-ytick" x="{{ chart.left|add:-10 }}" y="{{ tick.y }}">{{ tick.label }}</text>
+			{% endfor %}
+			{% for tick in chart.x_ticks %}
+				<text class="bt-xtick" x="{{ tick.x }}" y="{{ chart.bottom|add:20 }}">{{ tick.label }}</text>
+			{% endfor %}
+		</g>
+		{% for line in chart.lines reversed %}
+			<path class="bt-line bt-line-{{ line.key }}" d="{{ line.path }}"></path>
+		{% endfor %}
+		{% for line in chart.lines %}
+			<circle class="bt-dot bt-line-{{ line.key }}" cx="{{ line.end_x }}" cy="{{ line.end_y }}" r="4"></circle>
+			{% if chart.show_end_labels %}
+				<text class="bt-end" x="{{ line.end_x|add:10 }}" y="{{ line.end_y }}"><tspan class="bt-end-value">{{ line.end_text }}</tspan><tspan x="{{ line.end_x|add:10 }}" dy="15" class="bt-end-label">{{ line.label }}</tspan></text>
+			{% endif %}
+		{% endfor %}
+		<line class="bt-cross" x1="0" x2="0" y1="{{ chart.top }}" y2="{{ chart.bottom }}"></line>
+	</svg>
+	<div class="bt-tip" hidden>
+		<p class="bt-tip-date"></p>
+		<p><span class="bt-tipkey bt-key-strategy"></span><strong class="bt-tip-strategy"></strong> Stratégie</p>
+		<p><span class="bt-tipkey bt-key-reference"></span><strong class="bt-tip-reference"></strong> Référence</p>
+	</div>
+</div>{% endlocalize %}

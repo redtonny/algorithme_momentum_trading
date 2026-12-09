@@ -146,5 +146,17 @@ SNAPTRADE_BROKER= config("SNAPTRADE_BROKER", default="ALPACA-PAPER")
 REBALANCE_FREQUENCY= config("REBALANCE_FREQUENCY", default="monthly")
 # Part des liquidités jamais investie par la stratégie (0.05 = 5 %)
 CASH_RESERVE_RATIO= config("CASH_RESERVE_RATIO", default="0.05")
+
+# MetaTrader 5 (Exness) : le terminal MT5 doit être installé et ouvert sur cette machine Windows.
+MT5_LOGIN = config("MT5_LOGIN", default="")
+MT5_PASSWORD = config("MT5_PASSWORD", default="")
+MT5_SERVER = config("MT5_SERVER", default="")
+# Chemin de terminal64.exe, utile si plusieurs terminaux MT5 sont installés (vide = détection auto).
+MT5_PATH = config("MT5_PATH", default="")
+# Garde-fou : par défaut, seuls les comptes démo sont autorisés à trader.
+MT5_ALLOW_REAL = config("MT5_ALLOW_REAL", default=False, cast=bool)
+# Identifiant attaché aux ordres de l'application, et écart de prix toléré (en points).
+MT5_MAGIC = config("MT5_MAGIC", default=260512, cast=int)
+MT5_DEVIATION = config("MT5_DEVIATION", default=20, cast=int)
 MOMENTUM_LOOKBACK_MONTHS= 12
 MOMENTUM_SKIP_MONTHS= 1

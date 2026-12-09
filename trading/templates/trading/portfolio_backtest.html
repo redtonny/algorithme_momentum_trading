@@ -1,0 +1,163 @@
+{% extends "trading/base.html" %}
+{% load desk l10n %}
+
+{% block title %}Backtest · {{ portfolio.name }} · Momentum Desk{% endblock %}
+
+{% block content %}
+<p class="crumb"><a href="{% url 'trading:portfolio_list' %}">Portefeuilles</a> / <a href="{% url 'trading:portfolio_detail' portfolio.id %}">{{ portfolio.name }}</a></p>
+<div class="page-head">
+	<div>
+		<h1>Backtest</h1>
+		{% if run %}
+			<p>{{ portfolio.get_strategy_display }}, rejoué du {{ run.start_date|date:"j F Y" }} au {{ run.end_date|date:"j F Y" }} ({{ years }} an{{ years|pluralize }}) avec les règles actuelles du portefeuille.</p>
+		{% else %}
+			<p>Rejoue la stratégie de ce portefeuille sur l’historique des cours, avec ses règles actuelles.</p>
+		{% endif %}
+	</div>
+	<div class="actions">
+		<form class="inline" method="post">{% csrf_token %}
+			<button class="btn" type="submit"><i class="bi bi-arrow-repeat" aria-hidden="true"></i>{% if run %}Relancer{% else %}Lancer le backtest{% endif %}</button>
+		</form>
+	</div>
+</div>
+
+{% if not run %}
+	<section class="panel"><div class="empty"><strong>Aucun backtest pour ce portefeuille</strong>
+		{% if portfolio.uses_mt5 %}Le bouton ci-dessus charge l’historique depuis MetaTrader 5 (terminal ouvert) puis lance le calcul.
+		{% else %}Pour les actions, chargez d’abord l’historique (plusieurs minutes) : <code>python manage.py run_backtest {{ portfolio.id }}</code>{% endif %}
+	</div></section>
+{% else %}
+<div class="stack">
+	<section class="bt-metrics" aria-label="Indicateurs">
+		{% for row in metric_rows %}
+			<div class="bt-metric">
+				<p class="bt-metric-label">{{ row.label }}</p>
+				<p class="bt-metric-value">{{ row.strategy }}</p>
+				<p class="bt-metric-ref">Référence : {{ row.reference }}</p>
+			</div>
+		{% endfor %}
+	</section>
+
+	<p class="bt-facts">
+		<span>Capital de départ <b>{{ run.parameters.initial_capital|money }}</b></span>
+		<span>Taille {% if run.parameters.position_size_percent %}<b>{{ run.parameters.position_size_percent|plain_pct }}</b> par position{% else %}<b>{{ run.parameters.reserve_ratio|pct:0|cut:"+" }}</b> en réserve, reste réparti{% endif %}</span>
+		<span><b>{{ run.rebalances }}</b> rééquilibrages</span>
+		<span><b>{{ run.trades }}</b> ordres</span>
+		<span>Coûts <b>{{ run.costs|money }}</b> ({{ run.parameters.cost_bps|floatformat:0 }} pb par ordre)</span>
+		<span>Instruments : {{ run.parameters.instruments|join:", "|truncatechars:90 }}</span>
+	</p>
+
+	<section class="panel bt-chart" data-chart="value" aria-labelledby="value-title">
+		<div class="panel-head">
+			<h2 id="value-title">Valeur du portefeuille</h2>
+			<ul class="bt-legend" aria-label="Légende">
+				<li><span class="bt-key bt-key-strategy"></span>Stratégie</li>
+				<li><span class="bt-key bt-key-reference"></span>Référence : univers à parts égales, entièrement investi</li>
+			</ul>
+		</div>
+		{% include "trading/_backtest_chart.html" with chart=value_chart label="Valeur du portefeuille, stratégie et référence" %}
+	</section>
+
+	<section class="panel bt-chart" data-chart="drawdown" aria-labelledby="dd-title">
+		<div class="panel-head">
+			<h2 id="dd-title">Baisse depuis le plus haut</h2>
+			<ul class="bt-legend" aria-label="Légende">
+				<li><span class="bt-key bt-key-strategy"></span>Stratégie</li>
+				<li><span class="bt-key bt-key-reference"></span>Référence</li>
+			</ul>
+		</div>
+		{% include "trading/_backtest_chart.html" with chart=drawdown_chart label="Baisse depuis le plus haut, stratégie et référence" %}
+	</section>
+
+	<section class="panel" aria-labelledby="notes-title">
+		<div class="panel-head"><h2 id="notes-title">À savoir pour lire ces chiffres</h2></div>
+		<ul class="bt-notes">
+			<li>Le <b>ratio de Sharpe</b> rapporte le rendement à sa volatilité (taux sans risque compté à zéro) : au-dessus de 0,5 c’est correct, au-dessus de 1 c’est très bon.</li>
+			<li>La <b>pire baisse</b> est la plus forte chute entre un plus haut et le creux qui suit.</li>
+			<li>Ce sont des résultats passés, avant impôts : ils ne garantissent rien pour la suite.</li>
+			{% for note in run.notes %}<li>{{ note }}</li>{% endfor %}
+		</ul>
+	</section>
+
+	<section class="panel" aria-labelledby="monthly-title">
+		<details class="bt-table">
+			<summary class="panel-head"><h2 id="monthly-title">Données mois par mois</h2><span class="aside">{{ monthly|length }} mois</span></summary>
+			<div class="table-wrap">
+				<table class="dense">
+					<thead><tr><th>Fin de mois</th><th class="num">Stratégie</th><th class="num">Sur le mois</th><th class="num">Référence</th><th class="num">Sur le mois</th></tr></thead>
+					<tbody>
+					{% for row in monthly %}
+						<tr>
+							<td>{{ row.label }}</td>
+							<td class="num">{{ row.strategy|money:0 }}</td>
+							<td class="num {{ row.strategy_change|tone }}">{{ row.strategy_change|pct:2 }}</td>
+							<td class="num">{{ row.reference|money:0 }}</td>
+							<td class="num {{ row.reference_change|tone }}">{{ row.reference_change|pct:2 }}</td>
+						</tr>
+					{% endfor %}
+					</tbody>
+				</table>
+			</div>
+		</details>
+	</section>
+</div>
+
+{{ chart_points|json_script:"bt-points" }}
+<script>
+(function () {
+	const data = JSON.parse(document.getElementById("bt-points").textContent);
+	const xs = data.xs, rows = data.rows;
+	const columns = { value: [1, 2], drawdown: [3, 4] };
+
+	function nearest(x) {
+		let lo = 0, hi = xs.length - 1;
+		while (hi - lo > 1) {
+			const mid = (lo + hi) >> 1;
+			if (xs[mid] < x) lo = mid; else hi = mid;
+		}
+		return (x - xs[lo] <= xs[hi] - x) ? lo : hi;
+	}
+
+	document.querySelectorAll(".bt-chart").forEach(function (panel) {
+		const svg = panel.querySelector("svg");
+		const frame = panel.querySelector(".bt-frame");
+		const tip = panel.querySelector(".bt-tip");
+		const cross = svg.querySelector(".bt-cross");
+		const [s, r] = columns[panel.dataset.chart];
+		let index = xs.length - 1;
+
+		function show(i) {
+			index = Math.max(0, Math.min(xs.length - 1, i));
+			const row = rows[index];
+			cross.setAttribute("x1", xs[index]);
+			cross.setAttribute("x2", xs[index]);
+			cross.style.visibility = "visible";
+			tip.querySelector(".bt-tip-date").textContent = row[0];
+			tip.querySelector(".bt-tip-strategy").textContent = row[s];
+			tip.querySelector(".bt-tip-reference").textContent = row[r];
+			tip.hidden = false;
+			const box = svg.getBoundingClientRect();
+			const px = xs[index] / svg.viewBox.baseVal.width * box.width;
+			const left = px + 14 + tip.offsetWidth > box.width ? px - tip.offsetWidth - 14 : px + 14;
+			tip.style.left = Math.max(0, left) + "px";
+		}
+		function hide() { cross.style.visibility = "hidden"; tip.hidden = true; }
+
+		svg.addEventListener("pointermove", function (event) {
+			const point = svg.createSVGPoint();
+			point.x = event.clientX; point.y = event.clientY;
+			show(nearest(point.matrixTransform(svg.getScreenCTM().inverse()).x));
+		});
+		svg.addEventListener("pointerleave", hide);
+		svg.addEventListener("focus", function () { show(index); });
+		svg.addEventListener("blur", hide);
+		svg.addEventListener("keydown", function (event) {
+			const step = event.shiftKey ? 21 : 1;
+			if (event.key === "ArrowRight") { show(index + step); event.preventDefault(); }
+			if (event.key === "ArrowLeft") { show(index - step); event.preventDefault(); }
+		});
+	});
+})();
+</script>
+{% endif %}
+{% endblock %}

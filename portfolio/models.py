@@ -1,5 +1,6 @@
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 # Les achats en montant (notional) chez Alpaca donnent des fractions d'action :
@@ -8,6 +9,19 @@ QUANTITY_FIELD = dict(max_digits=18, decimal_places=6)
 
 
 class Portfolio(models.Model):
+    SNAPTRADE = "SNAPTRADE"
+    MT5 = "MT5"
+    BROKERS = [
+        (SNAPTRADE, "Alpaca via SnapTrade"),
+        (MT5, "Exness via MetaTrader 5"),
+    ]
+    CROSS_SECTIONAL = "CROSS_SECTIONAL"
+    TIME_SERIES = "TIME_SERIES"
+    STRATEGIES = [
+        (CROSS_SECTIONAL, "Momentum relatif (classement des actions par quintile)"),
+        (TIME_SERIES, "Momentum absolu (tendance propre à chaque instrument)"),
+    ]
+
     name= models.CharField(max_length=100, unique=True)
     description= models.TextField(blank=True)
     initial_cash= models.DecimalField(max_digits=15, decimal_places=2)
@@ -16,6 +30,22 @@ class Portfolio(models.Model):
     snaptrade_user_id= models.CharField(max_length=100, blank=True)
     snaptrade_account_id=  models.CharField(max_length=100, blank=True)
     snaptrade_user_secret= models.CharField(max_length=100, blank=True)
+    broker= models.CharField(max_length=10, choices=BROKERS, default=SNAPTRADE)
+    strategy= models.CharField(max_length=20, choices=STRATEGIES, default=CROSS_SECTIONAL)
+    # Momentum absolu : instruments suivis (ex. XAUUSD, GBPUSD) et autorisation de vendre à découvert.
+    instruments= models.ManyToManyField("trading.Stock", blank=True, related_name="portfolios")
+    allow_short= models.BooleanField(default=False)
+    # Momentum absolu : exposition de chaque position en % de la valeur du portefeuille.
+    # Vide = l'équité investissable (après réserve) est répartie à parts égales.
+    position_size_percent= models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal("0.01")), MaxValueValidator(Decimal("100"))],
+    )
+    # Numéro du compte MT5 attendu : on refuse de trader si le terminal est connecté à un autre compte.
+    mt5_login= models.CharField(max_length=20, blank=True)
     is_active= models.BooleanField(default=True)
     created_at= models.DateTimeField(auto_now_add=True)
     update_at= models.DateTimeField(auto_now=True)
@@ -28,25 +58,61 @@ class Portfolio(models.Model):
         return self.name
 
     @property
+    def uses_mt5(self) -> bool:
+        return self.broker == self.MT5
+
+    @property
+    def is_time_series(self) -> bool:
+        return self.strategy == self.TIME_SERIES
+
+    @property
     def is_connected(self) -> bool:
-        """Vrai quand un compte courtier SnapTrade est rattaché au portefeuille."""
+        """Vrai quand un compte courtier est rattaché au portefeuille."""
+        if self.uses_mt5:
+            return bool(self.mt5_login)
         return bool(
             self.snaptrade_user_id
             and self.snaptrade_user_secret
             and self.snaptrade_account_id
         )
 
-    def available_cash_for_trading(self) -> Decimal:
-        """Liquidités investissables, après la réserve CASH_RESERVE_RATIO."""
+    @staticmethod
+    def cash_reserve_ratio() -> Decimal:
         from django.conf import settings
 
         reserve_ratio = Decimal(str(getattr(settings, "CASH_RESERVE_RATIO", "0.05")))
-        reserve_ratio = min(max(reserve_ratio, Decimal("0")), Decimal("1"))
+        return min(max(reserve_ratio, Decimal("0")), Decimal("1"))
+
+    def available_cash_for_trading(self) -> Decimal:
+        """Liquidités investissables, après la réserve CASH_RESERVE_RATIO."""
         cash = max(self.current_cash or Decimal("0"), Decimal("0"))
-        return (cash * (Decimal("1") - reserve_ratio)).quantize(Decimal("0.01"))
+        return (cash * (Decimal("1") - self.cash_reserve_ratio())).quantize(Decimal("0.01"))
+
+    def position_budget(self, instrument_count: int) -> Decimal:
+        """Exposition visée pour chaque instrument (momentum absolu).
+
+        Avec position_size_percent, chaque position vaut ce pourcentage de la
+        valeur du portefeuille ; le total ne dépasse jamais l'équité
+        investissable (la réserve de liquidités est toujours respectée).
+        """
+        if instrument_count <= 0:
+            return Decimal("0")
+        equal_share = self.investable_equity() / instrument_count
+        if self.position_size_percent:
+            equity = max(self.total_value or Decimal("0"), Decimal("0"))
+            budget = min(equity * self.position_size_percent / 100, equal_share)
+        else:
+            budget = equal_share
+        return budget.quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+
+    def investable_equity(self) -> Decimal:
+        """Valeur totale investissable (momentum absolu), après la même réserve."""
+        equity = max(self.total_value or Decimal("0"), Decimal("0"))
+        return (equity * (Decimal("1") - self.cash_reserve_ratio())).quantize(Decimal("0.01"))
 
     def get_current_positions(self):
-        return self.positions.filter(quantity__gt=0).select_related("stock")
+        # Une quantité négative est une vente à découvert (momentum absolu sur MT5).
+        return self.positions.exclude(quantity=0).select_related("stock")
 
     def calculate_total_value(self) -> Decimal:
         """Liquidités + valeur de marché des positions ouvertes."""
